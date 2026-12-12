@@ -1,16 +1,21 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { db, ensureSignedIn, USER_DOC_ID } from './firebase';
+import {
+  ALLOWED_EMAIL,
+  AUTHENTICATOR_SECRET,
+  USER_DOC_ID,
+  db,
+  ensureSignedIn,
+} from './firebase';
 import {
   SWATCH_COLORS,
   formatMoney,
-  getCategoryEmoji,
   getReferenceWeekBounds,
 } from './utils/finance';
 import LoginScreen from './components/LoginScreen';
+import EntryModal from './components/EntryModal';
 import UtangSection from './components/UtangSection';
 import StatisticsSection from './components/StatisticsSection';
-import EntryModal from './components/EntryModal';
 
 const DEFAULT_COLLECTIONS = [
   { id: 'col_cash', name: 'Cash', color: '#10B981', balance: 0 },
@@ -18,52 +23,104 @@ const DEFAULT_COLLECTIONS = [
   { id: 'col_maya', name: 'Maya', color: '#00B259', balance: 0 },
 ];
 
-export default function App() {
-  const [totpVerified, setTotpVerified] = useState(
-    () => sessionStorage.getItem('liam_totp_verified') === 'true'
-  );
-  const [firebaseReady, setFirebaseReady] = useState(false);
-  const [isOnline, setIsOnline] = useState(navigator.onLine);
-  const [darkMode, setDarkMode] = useState(() => {
-    const saved = localStorage.getItem('liam_theme');
-    return saved
-      ? saved === 'dark'
-      : window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
+export function getCategoryEmoji(category = '', type = 'deduct') {
+  if (type === 'transfer') return '🔁';
+  const key = String(category || '').toLowerCase();
+  if (key.includes('food')) return '🍔';
+  if (key.includes('transpo')) return '🚌';
+  if (key.includes('school')) return '📚';
+  if (key.includes('baon')) return '🎒';
+  if (key.includes('tito gani')) return '💵';
+  if (key.includes('utang')) return '🤝';
+  if (type === 'add' || key.includes('income') || key.includes('allowance')) return '💰';
+  return '📝';
+}
 
-  // Financial State (Synced with Firestore + Offline IndexedDB Cache)
+function hsvToHex(h, s, v) {
+  const f = (n, k = (n + h / 60) % 6) =>
+    v - v * s * Math.max(Math.min(k, 4 - k, 1), 0);
+  const toHex = (val) =>
+    Math.round(val * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(f(5))}${toHex(f(3))}${toHex(f(1))}`.toUpperCase();
+}
+
+function hexToHsv(hex) {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return { h: 160, s: 0.9, v: 0.72 };
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+    else if (max === g) h = ((b - r) / d + 2) * 60;
+    else h = ((r - g) / d + 4) * 60;
+  }
+  const s = max === 0 ? 0 : d / max;
+  return { h, s, v: max };
+}
+
+export default function App() {
+  const [isUnlocked, setIsUnlocked] = useState(
+    () => sessionStorage.getItem('liam_totp_unlocked') === 'true'
+  );
+  const [isDark, setIsDark] = useState(() => {
+    const saved = localStorage.getItem('liam_theme');
+    return saved ? saved === 'dark' : true;
+  });
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [collections, setCollections] = useState(DEFAULT_COLLECTIONS);
   const [transactions, setTransactions] = useState([]);
   const [utangs, setUtangs] = useState([]);
+  const [dataLoaded, setDataLoaded] = useState(false);
 
-  // UI Navigation & Modal State
+  // UI states
   const [showAllCollections, setShowAllCollections] = useState(false);
-  const [currentWeekOffset, setCurrentWeekOffset] = useState(0);
-  const [showAllTransactions, setShowAllTransactions] = useState(false);
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [showAllTx, setShowAllTx] = useState(false);
+  const [fabMenuOpen, setFabMenuOpen] = useState(false);
+  const [entryModal, setEntryModal] = useState({
+    isOpen: false,
+    mode: 'deduct',
+    collectionId: 'col_cash',
+  });
 
-  // '+' Action Menu & Dedicated Entry Screen State
-  const [actionMenuOpen, setActionMenuOpen] = useState(false);
-  const [entryModalOpen, setEntryModalOpen] = useState(false);
-  const [entryMode, setEntryMode] = useState('deduct'); // 'add' | 'deduct' | 'transfer'
-  const [entryInitialColId, setEntryInitialColId] = useState('col_cash');
-
+  // Modals
   const [newColModalOpen, setNewColModalOpen] = useState(false);
   const [newColName, setNewColName] = useState('');
   const [newColBalance, setNewColBalance] = useState('');
   const [newColColor, setNewColColor] = useState(SWATCH_COLORS[3]);
+  const [hsvColor, setHsvColor] = useState(() => hexToHsv(SWATCH_COLORS[3]));
+  const [showCustomSpectrum, setShowCustomSpectrum] = useState(false);
+
+  const satBoxRef = useRef(null);
+  const hueBarRef = useRef(null);
+  const [draggingPicker, setDraggingPicker] = useState(null); // 'sat' | 'hue' | null
 
   const [selectedTx, setSelectedTx] = useState(null);
-  const [selectedUtang, setSelectedUtang] = useState(null);
+  const [resolvingUtang, setResolvingUtang] = useState(null);
   const [resolveTargetColId, setResolveTargetColId] = useState('col_cash');
   const [toast, setToast] = useState(null);
 
-  // Sync light/dark class on <html>
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', darkMode);
-    localStorage.setItem('liam_theme', darkMode ? 'dark' : 'light');
-  }, [darkMode]);
+  const isRemoteSyncRef = useRef(false);
 
-  // Track online/offline status automatically
+  const showToast = (text, tone = 'emerald') => {
+    setToast({ text, tone });
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  // Theme sync
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    localStorage.setItem('liam_theme', isDark ? 'dark' : 'light');
+  }, [isDark]);
+
+  // Online / offline listeners
   useEffect(() => {
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
@@ -75,449 +132,436 @@ export default function App() {
     };
   }, []);
 
-  // Silent background Firebase auth once 6-digit Authenticator code is verified
+  // Firestore real-time + offline persistence listener
   useEffect(() => {
-    if (!totpVerified) return;
-    ensureSignedIn()
-      .then(() => setFirebaseReady(true))
-      .catch((err) => {
-        console.warn('Offline/Background auth notice:', err);
-        setFirebaseReady(true);
-      });
-  }, [totpVerified]);
+    if (!isUnlocked) return;
+    let unsubscribe = () => {};
 
-  // Real-Time Firestore Listener (with offline cache support)
-  useEffect(() => {
-    if (!totpVerified || !firebaseReady) return;
-    const userDocRef = doc(db, 'users', USER_DOC_ID);
-
-    const unsubscribe = onSnapshot(
-      userDocRef,
-      { includeMetadataChanges: true },
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          if (Array.isArray(data.collections) && data.collections.length > 0) {
-            setCollections(data.collections);
+    (async () => {
+      try {
+        await ensureSignedIn();
+        const userDocRef = doc(db, 'users', USER_DOC_ID);
+        unsubscribe = onSnapshot(
+          userDocRef,
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              isRemoteSyncRef.current = true;
+              if (Array.isArray(data.collections) && data.collections.length > 0) {
+                setCollections(data.collections);
+              }
+              if (Array.isArray(data.transactions)) {
+                setTransactions(data.transactions);
+              }
+              if (Array.isArray(data.utangs)) {
+                setUtangs(data.utangs);
+              }
+              setTimeout(() => {
+                isRemoteSyncRef.current = false;
+              }, 50);
+            } else {
+              setDoc(
+                userDocRef,
+                {
+                  collections: DEFAULT_COLLECTIONS,
+                  transactions: [],
+                  utangs: [],
+                },
+                { merge: true }
+              );
+            }
+            setDataLoaded(true);
+          },
+          (err) => {
+            console.warn('Firestore snapshot warning:', err);
+            setDataLoaded(true);
           }
-          if (Array.isArray(data.transactions)) {
-            setTransactions(data.transactions);
-          }
-          if (Array.isArray(data.utangs)) {
-            setUtangs(data.utangs);
-          }
-        } else {
-          setDoc(userDocRef, {
-            collections: DEFAULT_COLLECTIONS,
-            transactions: [],
-            utangs: [],
-          }).catch(() => {});
-        }
-      },
-      (error) => {
-        console.warn('Firestore snapshot notice:', error);
+        );
+      } catch (err) {
+        console.warn('Auth/Firestore init warning:', err);
+        setDataLoaded(true);
       }
-    );
+    })();
 
     return () => unsubscribe();
-  }, [totpVerified, firebaseReady]);
+  }, [isUnlocked]);
 
-  const showToast = (text, color = 'emerald') => {
-    setToast({ text, color });
-    setTimeout(() => setToast(null), 2400);
-  };
-
-  // Persist changes to Firestore (queues locally if offline)
-  const persistState = async (nextCollections, nextTransactions, nextUtangs) => {
-    setCollections(nextCollections);
-    setTransactions(nextTransactions);
-    setUtangs(nextUtangs);
-
+  const persistData = async (nextCols, nextTxs, nextUtangs) => {
     try {
       const userDocRef = doc(db, 'users', USER_DOC_ID);
       await setDoc(
         userDocRef,
         {
-          collections: nextCollections,
-          transactions: nextTransactions,
+          collections: nextCols,
+          transactions: nextTxs,
           utangs: nextUtangs,
-          updatedAt: new Date().toISOString(),
         },
         { merge: true }
       );
     } catch (err) {
-      console.warn('Queued offline write:', err);
+      console.warn('Firestore write queued offline:', err);
     }
   };
 
-  // Open specific screen from '+' popup menu
-  const openActionScreen = (mode, colId = null) => {
-    setActionMenuOpen(false);
-    setEntryMode(mode);
-    setEntryInitialColId(colId || collections[0]?.id || 'col_cash');
-    setEntryModalOpen(true);
-  };
-
-  // Total Net Worth in PHP
-  const totalNetWorthPHP = useMemo(() => {
-    return collections.reduce((sum, col) => sum + (Number(col.balance) || 0), 0);
-  }, [collections]);
-
-  // Collections visible in 2x2 mode vs Expanded mode
-  const displayedCollections = useMemo(() => {
-    if (showAllCollections) return collections;
-    return collections.slice(0, 3);
-  }, [collections, showAllCollections]);
-
-  const hiddenCollectionsCount = Math.max(0, collections.length - 3);
-
-  // Time-aware Greeting (Separate Icon & Label for Proper Spacing)
-  const greetingInfo = useMemo(() => {
-    const h = new Date().getHours();
-    if (h < 12) return { icon: '☀️', label: 'Good Morning, Liam' };
-    if (h < 18) return { icon: '🌤️', label: 'Good Afternoon, Liam' };
-    return { icon: '🌙', label: 'Good Evening, Liam' };
-  }, []);
-
-  // Recent Transactions filtered by Week & sorted newest first
-  const weekBounds = useMemo(
-    () => getReferenceWeekBounds(currentWeekOffset),
-    [currentWeekOffset]
+  // Exact Net Worth = sum of all collection balances
+  const netWorth = useMemo(
+    () =>
+      collections.reduce((sum, col) => sum + (Number(col.balance) || 0), 0),
+    [collections]
   );
 
-  const groupedDays = useMemo(() => {
-    const weekTxs = transactions
+  // Greeting based on current hour
+  const greetingData = useMemo(() => {
+    const hr = new Date().getHours();
+    if (hr < 12) return { emoji: '☀️', text: 'Good Morning, Liam' };
+    if (hr < 18) return { emoji: '🌤️', text: 'Good Afternoon, Liam' };
+    return { emoji: '🌙', text: 'Good Evening, Liam' };
+  }, []);
+
+  // Collections 2x2 logic: show first 3 + "Add More" tile when collapsed
+  const visibleCollections = showAllCollections
+    ? collections
+    : collections.slice(0, 3);
+
+  // Filtered weekly transactions
+  const weekBounds = useMemo(
+    () => getReferenceWeekBounds(weekOffset),
+    [weekOffset]
+  );
+
+  const weeklyTransactions = useMemo(() => {
+    return [...transactions]
       .filter((tx) => {
         const d = new Date(tx.date);
         return d >= weekBounds.start && d <= weekBounds.end;
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    const dayMap = new Map();
-    weekTxs.forEach((tx) => {
-      const d = new Date(tx.date);
-      const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-        2,
-        '0'
-      )}-${String(d.getDate()).padStart(2, '0')}`;
-      if (!dayMap.has(dayKey)) {
-        dayMap.set(dayKey, {
-          dayKey,
-          label: d.toLocaleDateString('en-US', {
-            weekday: 'short',
-            month: 'long',
-            day: 'numeric',
-          }),
-          items: [],
-        });
-      }
-      dayMap.get(dayKey).items.push(tx);
-    });
-
-    return Array.from(dayMap.values()).sort((a, b) =>
-      b.dayKey.localeCompare(a.dayKey)
-    );
   }, [transactions, weekBounds]);
 
-  const totalWeekTxCount = useMemo(
-    () => groupedDays.reduce((sum, g) => sum + g.items.length, 0),
-    [groupedDays]
-  );
+  const displayedTransactions = showAllTx
+    ? weeklyTransactions
+    : weeklyTransactions.slice(0, 4);
 
-  // Handle Add / Deduct / Transfer Submission (Strict Math Verification)
-  const handleEntrySubmit = async ({
-    actionType,
-    rawAmount,
-    collectionId,
-    targetCollectionId,
-    category,
-    note,
-    isUtang,
-    utangPersons,
-  }) => {
-    const sourceCol = collections.find((c) => c.id === collectionId);
-    if (!sourceCol) return;
-
-    const amount = Math.abs(Number(rawAmount.toFixed(2)));
-    if (amount <= 0) return;
-
-    const entryDate = new Date().toISOString();
-
-    // 1. TRANSFER MODE: ALWAYS DEDUCT FROM SOURCE (FROM) AND ADD TO TARGET (TO)
-    if (actionType === 'transfer') {
-      const targetCol = collections.find((c) => c.id === targetCollectionId);
-      if (!targetCol || targetCol.id === sourceCol.id) {
-        showToast('Select two different collections to transfer', 'rose');
-        return;
+  // Group displayed transactions by day header
+  const groupedTransactions = useMemo(() => {
+    const groups = [];
+    const map = new Map();
+    displayedTransactions.forEach((tx) => {
+      const d = new Date(tx.date);
+      const dayKey = d.toLocaleDateString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }).toUpperCase();
+      if (!map.has(dayKey)) {
+        const group = { dayKey, items: [] };
+        map.set(dayKey, group);
+        groups.push(group);
       }
-
-      const nextCollections = collections.map((col) => {
-        const currentBal = Number(col.balance) || 0;
-        if (col.id === sourceCol.id) {
-          return {
-            ...col,
-            balance: Number((currentBal - amount).toFixed(2)),
-          };
-        }
-        if (col.id === targetCol.id) {
-          return {
-            ...col,
-            balance: Number((currentBal + amount).toFixed(2)),
-          };
-        }
-        return col;
-      });
-
-      const newTx = {
-        id: `tx_${Date.now()}`,
-        type: 'transfer',
-        amount,
-        collectionId: sourceCol.id,
-        targetCollectionId: targetCol.id,
-        category: 'Transfer',
-        note,
-        date: entryDate,
-      };
-
-      const nextTransactions = [newTx, ...transactions];
-      setCurrentWeekOffset(0);
-      setEntryModalOpen(false);
-      await persistState(nextCollections, nextTransactions, utangs);
-
-      const msg = `Transferred ${formatMoney(amount)} (${sourceCol.name} → ${targetCol.name})`;
-      showToast(
-        isOnline ? `${msg} • Synced` : `${msg} • Saved offline`,
-        isOnline ? 'emerald' : 'amber'
-      );
-      return;
-    }
-
-    // 2. DEDUCT MODE: ALWAYS SUBTRACT FROM SELECTED COLLECTION
-    if (actionType === 'deduct') {
-      let nextUtangs = [...utangs];
-      let savedUtangCount = 0;
-
-      if (isUtang) {
-        const validPersons = utangPersons
-          .map((p) => ({ name: p.name.trim(), amount: parseFloat(p.amount) }))
-          .filter((p) => p.name && p.amount > 0);
-
-        if (validPersons.length === 0) {
-          showToast('Enter at least one person name & amount for Utang', 'rose');
-          return;
-        }
-
-        const newUtangRecords = validPersons.map((p, i) => ({
-          id: `utg_${Date.now()}_${i}`,
-          name: p.name,
-          date: entryDate,
-          reason: category,
-          note,
-          amount: Number(p.amount.toFixed(2)),
-        }));
-
-        nextUtangs = [...newUtangRecords, ...nextUtangs];
-        savedUtangCount = validPersons.length;
-      }
-
-      const nextCollections = collections.map((col) => {
-        if (col.id !== collectionId) return col;
-        const currentBal = Number(col.balance) || 0;
-        return {
-          ...col,
-          balance: Number((currentBal - amount).toFixed(2)),
-        };
-      });
-
-      const newTx = {
-        id: `tx_${Date.now()}`,
-        type: 'deduct',
-        amount,
-        collectionId,
-        category,
-        note,
-        date: entryDate,
-      };
-
-      const nextTransactions = [newTx, ...transactions];
-      setCurrentWeekOffset(0);
-      setEntryModalOpen(false);
-      await persistState(nextCollections, nextTransactions, nextUtangs);
-
-      let msg = `Deducted ${formatMoney(amount)} from ${sourceCol.name}`;
-      if (savedUtangCount > 0) msg += ` + ${savedUtangCount} utang`;
-      showToast(
-        isOnline ? `${msg} • Synced` : `${msg} • Saved offline`,
-        isOnline ? 'emerald' : 'amber'
-      );
-      return;
-    }
-
-    // 3. ADD MODE: ALWAYS ADD TO SELECTED COLLECTION
-    if (actionType === 'add') {
-      const nextCollections = collections.map((col) => {
-        if (col.id !== collectionId) return col;
-        const currentBal = Number(col.balance) || 0;
-        return {
-          ...col,
-          balance: Number((currentBal + amount).toFixed(2)),
-        };
-      });
-
-      const newTx = {
-        id: `tx_${Date.now()}`,
-        type: 'add',
-        amount,
-        collectionId,
-        category,
-        note,
-        date: entryDate,
-      };
-
-      const nextTransactions = [newTx, ...transactions];
-      setCurrentWeekOffset(0);
-      setEntryModalOpen(false);
-      await persistState(nextCollections, nextTransactions, utangs);
-
-      const msg = `Added ${formatMoney(amount)} to ${sourceCol.name}`;
-      showToast(
-        isOnline ? `${msg} • Synced` : `${msg} • Saved offline`,
-        isOnline ? 'emerald' : 'amber'
-      );
-    }
-  };
-
-  // Create New Collection (PHP Only)
-  const handleCreateCollection = async () => {
-    const trimmed = newColName.trim();
-    if (!trimmed) {
-      showToast('Please enter a collection name', 'rose');
-      return;
-    }
-
-    const newCol = {
-      id: `col_${Date.now()}`,
-      name: trimmed,
-      color: newColColor,
-      balance: Number((parseFloat(newColBalance) || 0).toFixed(2)),
-    };
-
-    const nextCollections = [...collections, newCol];
-    setNewColModalOpen(false);
-    setNewColName('');
-    setNewColBalance('');
-    await persistState(nextCollections, transactions, utangs);
-    showToast(`Added "${trimmed}" collection`, 'emerald');
-  };
-
-  // Delete Transaction & Revert Balance
-  const handleDeleteTransaction = async (tx) => {
-    const amount = Math.abs(Number(tx.amount) || 0);
-    const nextCollections = collections.map((col) => {
-      const currentBal = Number(col.balance) || 0;
-      if (tx.type === 'transfer') {
-        if (col.id === tx.collectionId) {
-          return {
-            ...col,
-            balance: Number((currentBal + amount).toFixed(2)),
-          };
-        }
-        if (col.id === tx.targetCollectionId) {
-          return {
-            ...col,
-            balance: Number((currentBal - amount).toFixed(2)),
-          };
-        }
-        return col;
-      }
-
-      if (col.id !== tx.collectionId) return col;
-      const reverted =
-        tx.type === 'deduct' ? currentBal + amount : currentBal - amount;
-      return { ...col, balance: Number(reverted.toFixed(2)) };
+      map.get(dayKey).items.push(tx);
     });
+    return groups;
+  }, [displayedTransactions]);
 
-    const nextTransactions = transactions.filter((t) => t.id !== tx.id);
+  // Handle Add / Deduct / Transfer submission
+  const handleSubmitEntry = (entry) => {
+    const {
+      actionType,
+      amount,
+      collectionId,
+      targetCollectionId,
+      category,
+      note,
+      isUtang,
+      utangPersons,
+    } = entry;
+
+    const cleanAmount = Number(amount) || 0;
+    if (cleanAmount <= 0) return;
+
+    const nowIso = new Date().toISOString();
+    let nextCols = [...collections];
+    let nextTxs = [...transactions];
+    let nextUtangs = [...utangs];
+
+    if (actionType === 'add') {
+      nextCols = nextCols.map((c) =>
+        c.id === collectionId
+          ? { ...c, balance: Number(((Number(c.balance) || 0) + cleanAmount).toFixed(2)) }
+          : c
+      );
+
+      nextTxs = [
+        {
+          id: `tx_${Date.now()}`,
+          type: 'add',
+          amount: cleanAmount,
+          collectionId,
+          category: category || 'Baon',
+          note: note || '',
+          date: nowIso,
+        },
+        ...nextTxs,
+      ];
+
+      showToast(`Added ${formatMoney(cleanAmount)}`, 'emerald');
+    } else if (actionType === 'deduct') {
+      nextCols = nextCols.map((c) =>
+        c.id === collectionId
+          ? { ...c, balance: Number(((Number(c.balance) || 0) - cleanAmount).toFixed(2)) }
+          : c
+      );
+
+      nextTxs = [
+        {
+          id: `tx_${Date.now()}`,
+          type: 'deduct',
+          amount: cleanAmount,
+          collectionId,
+          category: category || 'Food',
+          note: note || '',
+          date: nowIso,
+        },
+        ...nextTxs,
+      ];
+
+      if (isUtang && Array.isArray(utangPersons) && utangPersons.length > 0) {
+        const createdUtangs = utangPersons.map((p, idx) => ({
+          id: `utg_${Date.now()}_${idx}`,
+          name: p.name,
+          date: nowIso,
+          reason: category || 'Food',
+          note: note || '',
+          amount: Number(Number(p.amount).toFixed(2)),
+        }));
+        nextUtangs = [...createdUtangs, ...nextUtangs];
+      }
+
+      showToast(`Deducted ${formatMoney(cleanAmount)}`, 'rose');
+    } else if (actionType === 'transfer') {
+      nextCols = nextCols.map((c) => {
+        if (c.id === collectionId) {
+          return {
+            ...c,
+            balance: Number(((Number(c.balance) || 0) - cleanAmount).toFixed(2)),
+          };
+        }
+        if (c.id === targetCollectionId) {
+          return {
+            ...c,
+            balance: Number(((Number(c.balance) || 0) + cleanAmount).toFixed(2)),
+          };
+        }
+        return c;
+      });
+
+      const fromName =
+        collections.find((c) => c.id === collectionId)?.name || 'Wallet';
+      const toName =
+        collections.find((c) => c.id === targetCollectionId)?.name || 'Wallet';
+
+      nextTxs = [
+        {
+          id: `tx_${Date.now()}`,
+          type: 'transfer',
+          amount: cleanAmount,
+          collectionId,
+          targetCollectionId,
+          category: `Transfer (${fromName} → ${toName})`,
+          note: note || '',
+          date: nowIso,
+        },
+        ...nextTxs,
+      ];
+
+      showToast(`Transferred ${formatMoney(cleanAmount)}`, 'emerald');
+    }
+
+    setCollections(nextCols);
+    setTransactions(nextTxs);
+    setUtangs(nextUtangs);
+    setWeekOffset(0);
+    setEntryModal((prev) => ({ ...prev, isOpen: false }));
+    persistData(nextCols, nextTxs, nextUtangs);
+  };
+
+  // Delete transaction & revert balance cleanly
+  const handleDeleteTransaction = (tx) => {
+    let nextCols = [...collections];
+    const amt = Number(tx.amount) || 0;
+
+    if (tx.type === 'add') {
+      nextCols = nextCols.map((c) =>
+        c.id === tx.collectionId
+          ? { ...c, balance: Number(((Number(c.balance) || 0) - amt).toFixed(2)) }
+          : c
+      );
+    } else if (tx.type === 'deduct') {
+      nextCols = nextCols.map((c) =>
+        c.id === tx.collectionId
+          ? { ...c, balance: Number(((Number(c.balance) || 0) + amt).toFixed(2)) }
+          : c
+      );
+    } else if (tx.type === 'transfer') {
+      nextCols = nextCols.map((c) => {
+        if (c.id === tx.collectionId) {
+          return {
+            ...c,
+            balance: Number(((Number(c.balance) || 0) + amt).toFixed(2)),
+          };
+        }
+        if (c.id === tx.targetCollectionId) {
+          return {
+            ...c,
+            balance: Number(((Number(c.balance) || 0) - amt).toFixed(2)),
+          };
+        }
+        return c;
+      });
+    }
+
+    const nextTxs = transactions.filter((t) => t.id !== tx.id);
+    setCollections(nextCols);
+    setTransactions(nextTxs);
     setSelectedTx(null);
-    await persistState(nextCollections, nextTransactions, utangs);
+    persistData(nextCols, nextTxs, utangs);
     showToast('Entry deleted & balance restored', 'emerald');
   };
 
-  // Open Utang Resolve Modal & Default Destination Collection
-  const handleOpenUtangModal = (utang) => {
-    setSelectedUtang(utang);
-    setResolveTargetColId(collections[0]?.id || 'col_cash');
+  // Resolve Utang -> adds payment to selected collection & logs income
+  const handleConfirmResolveUtang = () => {
+    if (!resolvingUtang) return;
+    const paidAmt = Number(resolvingUtang.amount) || 0;
+    const targetCol = collections.find((c) => c.id === resolveTargetColId) || collections[0];
+
+    const nextCols = collections.map((c) =>
+      c.id === targetCol.id
+        ? { ...c, balance: Number(((Number(c.balance) || 0) + paidAmt).toFixed(2)) }
+        : c
+    );
+
+    const nextUtangs = utangs.filter((u) => u.id !== resolvingUtang.id);
+    const nextTxs = [
+      {
+        id: `tx_${Date.now()}`,
+        type: 'add',
+        amount: paidAmt,
+        collectionId: targetCol.id,
+        category: `Utang Paid (${resolvingUtang.name})`,
+        note: resolvingUtang.note || '',
+        date: new Date().toISOString(),
+      },
+      ...transactions,
+    ];
+
+    setCollections(nextCols);
+    setUtangs(nextUtangs);
+    setTransactions(nextTxs);
+    setResolvingUtang(null);
+    persistData(nextCols, nextTxs, nextUtangs);
+    showToast(`Added ${formatMoney(paidAmt)} to ${targetCol.name}`, 'emerald');
   };
 
-  // Resolve Utang -> Add Payment to Selected Collection + Record Repayment
-  const handleSettleUtang = async (utang, destinationColId) => {
-    const targetCol = collections.find((c) => c.id === destinationColId);
-    if (!targetCol) return;
+  const handleSaveNewCollection = () => {
+    const trimmed = newColName.trim();
+    if (!trimmed) {
+      showToast('Enter a collection name', 'rose');
+      return;
+    }
+    const initBal = parseFloat(newColBalance) || 0;
+    const nextCols = [
+      ...collections,
+      {
+        id: `col_${Date.now()}`,
+        name: trimmed,
+        color: /^#[0-9A-Fa-f]{6}$/.test(newColColor) ? newColColor : SWATCH_COLORS[3],
+        balance: Number(initBal.toFixed(2)),
+      },
+    ];
+    setCollections(nextCols);
+    setNewColModalOpen(false);
+    setNewColName('');
+    setNewColBalance('');
+    setNewColColor(SWATCH_COLORS[3]);
+    setHsvColor(hexToHsv(SWATCH_COLORS[3]));
+    setShowCustomSpectrum(false);
+    persistData(nextCols, transactions, utangs);
+    showToast(`Created "${trimmed}"`, 'emerald');
+  };
 
-    const amount = Math.abs(Number((Number(utang.amount) || 0).toFixed(2)));
-
-    const nextCollections = collections.map((col) => {
-      if (col.id !== destinationColId) return col;
-      const currentBal = Number(col.balance) || 0;
-      return {
-        ...col,
-        balance: Number((currentBal + amount).toFixed(2)),
-      };
+  const updateSatValFromEvent = (clientX, clientY) => {
+    if (!satBoxRef.current) return;
+    const rect = satBoxRef.current.getBoundingClientRect();
+    const s = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    const v = Math.min(1, Math.max(0, 1 - (clientY - rect.top) / rect.height));
+    setHsvColor((prev) => {
+      const next = { ...prev, s, v };
+      setNewColColor(hsvToHex(next.h, next.s, next.v));
+      return next;
     });
+  };
 
-    const repaymentNote = utang.note
-      ? `Paid by ${utang.name} • ${utang.note}`
-      : `Paid by ${utang.name}`;
+  const updateHueFromEvent = (clientX) => {
+    if (!hueBarRef.current) return;
+    const rect = hueBarRef.current.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    const h = ratio * 360;
+    setHsvColor((prev) => {
+      const next = { ...prev, h };
+      setNewColColor(hsvToHex(next.h, next.s, next.v));
+      return next;
+    });
+  };
 
-    const repaymentTx = {
-      id: `tx_${Date.now()}`,
-      type: 'add',
-      amount,
-      collectionId: destinationColId,
-      category: 'Utang',
-      note: repaymentNote,
-      date: new Date().toISOString(),
+  useEffect(() => {
+    if (!draggingPicker) return;
+    const handleMove = (e) => {
+      const pt = e.touches ? e.touches[0] : e;
+      if (draggingPicker === 'sat') {
+        updateSatValFromEvent(pt.clientX, pt.clientY);
+      } else if (draggingPicker === 'hue') {
+        updateHueFromEvent(pt.clientX);
+      }
     };
+    const handleUp = () => setDraggingPicker(null);
 
-    const nextTransactions = [repaymentTx, ...transactions];
-    const nextUtangs = utangs.filter((u) => u.id !== utang.id);
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    window.addEventListener('touchmove', handleMove, { passive: false });
+    window.addEventListener('touchend', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('touchmove', handleMove);
+      window.removeEventListener('touchend', handleUp);
+    };
+  }, [draggingPicker]);
 
-    setCurrentWeekOffset(0);
-    setSelectedUtang(null);
-    await persistState(nextCollections, nextTransactions, nextUtangs);
-    showToast(`+${formatMoney(amount)} added to ${targetCol.name}`, 'emerald');
-  };
-
-  const handleTotpSuccess = () => {
-    sessionStorage.setItem('liam_totp_verified', 'true');
-    setTotpVerified(true);
-  };
-
-  const handleLockApp = () => {
-    sessionStorage.removeItem('liam_totp_verified');
-    setTotpVerified(false);
-  };
-
-  if (!totpVerified) {
-    return <LoginScreen onTotpSuccess={handleTotpSuccess} />;
+  if (!isUnlocked) {
+    return (
+      <LoginScreen
+        allowedEmail={ALLOWED_EMAIL}
+        secret={AUTHENTICATOR_SECRET}
+        onUnlock={() => {
+          sessionStorage.setItem('liam_totp_unlocked', 'true');
+          setIsUnlocked(true);
+        }}
+      />
+    );
   }
 
-  let renderedCount = 0;
-
   return (
-    <div className="min-h-[100dvh] bg-slate-200/80 dark:bg-black text-[var(--text-primary)] flex items-center justify-center sm:py-6">
-      <div className="relative w-full sm:w-[460px] h-[100dvh] sm:h-[860px] liquid-canvas sm:rounded-[44px] sm:border sm:border-white/60 dark:sm:border-zinc-800 sm:shadow-2xl overflow-hidden flex flex-col">
-        {/* Liquid Glass Toast */}
+    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-slate-200 dark:bg-black sm:py-6">
+      <div className="ambient-canvas relative w-full sm:w-[460px] h-[100dvh] sm:h-[860px] sm:rounded-[44px] sm:border sm:border-white/15 sm:shadow-2xl flex flex-col">
+        <div className="ambient-blotch-mid" />
+
+        {/* Toast Notification */}
         {toast && (
           <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-50">
-            <div className="liquid-glass-strong px-4 py-2 rounded-full text-xs font-semibold text-[var(--text-primary)] flex items-center gap-2 whitespace-nowrap">
+            <div className="liquid-glass-pill px-4 py-2 text-xs font-bold flex items-center gap-2 shadow-xl">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  toast.color === 'rose'
-                    ? 'bg-rose-400'
-                    : toast.color === 'amber'
-                    ? 'bg-amber-400'
-                    : 'bg-emerald-400'
+                  toast.tone === 'rose' ? 'bg-rose-500' : 'bg-emerald-400'
                 }`}
               />
               <span>{toast.text}</span>
@@ -526,294 +570,245 @@ export default function App() {
         )}
 
         {/* Main Scrollable Dashboard */}
-        <main className="flex-1 overflow-y-auto no-scrollbar px-6 pt-7 pb-36 flex flex-col gap-9">
-          {/* 1. Header with Properly Spaced Greeting Pill */}
+        <main className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-5 pt-6 pb-36 flex flex-col gap-8">
+          {/* Top Bar (Uniform h-10 Pills) */}
           <header className="flex items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <div className="liquid-glass-pill inline-flex items-center gap-2.5 px-4 py-2 max-w-full">
-                <span className="text-sm leading-none shrink-0">
-                  {greetingInfo.icon}
-                </span>
-                <h1 className="text-[13px] font-bold tracking-tight truncate">
-                  {greetingInfo.label}
-                </h1>
-              </div>
-              {!isOnline && (
-                <p className="text-[11px] text-[var(--text-muted)] mt-1.5 px-1.5">
-                  Offline • Saved locally
-                </p>
-              )}
+            <div className="liquid-glass-pill h-10 px-4 flex items-center gap-2.5 min-w-0">
+              <span className="text-sm leading-none shrink-0">
+                {greetingData.emoji}
+              </span>
+              <h1 className="text-[13.5px] font-bold tracking-tight truncate text-[var(--text-primary)]">
+                {greetingData.text}
+              </h1>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div className="liquid-glass-pill flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold">
+              <div
+                title={isOnline ? 'Online • Synced' : 'Offline'}
+                aria-label={isOnline ? 'Online' : 'Offline'}
+                className="liquid-glass-pill w-10 h-10 flex items-center justify-center"
+              >
                 <span
-                  className={`w-2 h-2 rounded-full ${
-                    isOnline ? 'bg-emerald-500' : 'bg-amber-500'
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    isOnline
+                      ? 'bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.75)]'
+                      : 'bg-[#F43F5E] shadow-[0_0_8px_rgba(244,63,94,0.75)]'
                   }`}
                 />
-                <span>{isOnline ? 'Synced' : 'Offline'}</span>
               </div>
 
               <button
-                onClick={() => setDarkMode(!darkMode)}
+                type="button"
+                onClick={() => setIsDark((d) => !d)}
                 aria-label="Toggle Theme"
-                className="press-scale liquid-glass-pill w-9 h-9 flex items-center justify-center text-sm"
+                className="press-scale liquid-glass-pill w-10 h-10 flex items-center justify-center text-sm"
               >
-                {darkMode ? '☀️' : '🌙'}
+                {isDark ? '☀️' : '🌙'}
               </button>
 
               <button
-                onClick={handleLockApp}
-                title="Lock App"
+                type="button"
+                onClick={() => {
+                  sessionStorage.removeItem('liam_totp_unlocked');
+                  setIsUnlocked(false);
+                }}
                 aria-label="Lock App"
-                className="press-scale liquid-glass-pill w-9 h-9 flex items-center justify-center text-xs"
+                className="press-scale liquid-glass-pill w-10 h-10 flex items-center justify-center text-sm"
               >
                 🔒
               </button>
             </div>
           </header>
 
-          {/* 2. Hero Net Worth */}
+          {/* Net Worth Hero */}
           <section className="py-2 text-center">
-            <div className="text-[42px] leading-tight font-extrabold tracking-tight tabular-nums">
-              {formatMoney(totalNetWorthPHP)}
+            <div
+              className={`text-[42px] leading-tight font-extrabold tracking-tight tabular-nums ${
+                netWorth < 0 ? 'text-[#F43F5E]' : 'text-[var(--text-primary)]'
+              }`}
+            >
+              {formatMoney(netWorth)}
             </div>
-            <div className="mt-2 inline-flex items-center px-3.5 py-1 liquid-glass-pill text-[11px] font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--text-muted)] mt-1.5">
               Total Net Worth
-            </div>
+            </p>
           </section>
 
-          {/* 3. Collections: 2x2 Liquid Glass Pills Grid + "Show More" Pill Button */}
+          {/* Collections 2x2 Grid + Show More Pill */}
           <section>
-            <div className="flex items-center justify-between mb-3.5 px-1">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Collections
               </span>
               <span className="text-[11px] font-medium text-[var(--text-muted)]">
-                {collections.length}{' '}
-                {collections.length === 1 ? 'wallet' : 'wallets'}
+                {collections.length} wallets
               </span>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              {displayedCollections.map((col) => (
+              {visibleCollections.map((col) => (
                 <button
                   key={col.id}
-                  onClick={() => {
-                    setEntryInitialColId(col.id);
-                    setActionMenuOpen(true);
-                  }}
-                  className="press-scale liquid-glass rounded-[28px] px-4 py-4 text-left flex flex-col justify-between min-h-[100px] relative overflow-hidden"
+                  type="button"
+                  onClick={() =>
+                    setEntryModal({
+                      isOpen: true,
+                      mode: 'deduct',
+                      collectionId: col.id,
+                    })
+                  }
+                  className="press-scale liquid-glass-pill px-5 py-4 text-left flex flex-col justify-between min-h-[82px]"
                 >
-                  <div className="flex items-center gap-2 min-w-0 w-full">
+                  <div className="flex items-center gap-2">
                     <span
-                      className="w-3 h-3 rounded-full shrink-0"
-                      style={{
-                        backgroundColor: col.color,
-                        boxShadow: `0 0 10px ${col.color}66`,
-                      }}
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: col.color }}
                     />
-                    <span className="text-xs font-semibold text-[var(--text-muted)] truncate">
+                    <span className="text-xs font-bold text-[var(--text-primary)] truncate">
                       {col.name}
                     </span>
                   </div>
-
-                  <div className="text-lg font-extrabold tracking-tight tabular-nums mt-3 truncate">
+                  <div
+                    className={`text-base font-extrabold tabular-nums mt-1.5 truncate ${
+                      Number(col.balance) < 0
+                        ? 'text-[#F43F5E]'
+                        : 'text-[var(--text-primary)]'
+                    }`}
+                  >
                     {formatMoney(col.balance)}
                   </div>
                 </button>
               ))}
 
-              {/* Add More Liquid Glass Pill Card */}
+              {/* "+ Add More" Pill Tile */}
               <button
+                type="button"
                 onClick={() => setNewColModalOpen(true)}
-                className="press-scale liquid-glass rounded-[28px] px-4 py-4 border border-dashed border-slate-400/50 dark:border-zinc-500/50 flex flex-col items-center justify-center gap-1.5 min-h-[100px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="press-scale liquid-glass-pill px-5 py-4 flex flex-col items-center justify-center gap-1 min-h-[82px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
-                <span className="w-8 h-8 rounded-full bg-white/60 dark:bg-white/10 flex items-center justify-center text-lg font-bold">
-                  +
-                </span>
-                <span className="text-xs font-semibold">Add More</span>
+                <span className="text-lg font-bold leading-none">+</span>
+                <span className="text-xs font-bold">Add More</span>
               </button>
             </div>
 
-            {collections.length >= 3 && (
+            {collections.length > 3 && (
               <div className="mt-3.5 flex justify-center">
                 <button
                   type="button"
-                  onClick={() => setShowAllCollections(!showAllCollections)}
-                  className="press-scale liquid-glass-pill px-5 py-2 text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5"
+                  onClick={() => setShowAllCollections((v) => !v)}
+                  className="press-scale liquid-glass-pill px-5 py-2 text-xs font-bold text-[var(--text-primary)]"
                 >
-                  <span>
-                    {showAllCollections
-                      ? 'Show Less'
-                      : hiddenCollectionsCount > 0
-                      ? `Show More (+${hiddenCollectionsCount})`
-                      : 'Show More'}
-                  </span>
-                  <svg
-                    className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                      showAllCollections ? 'rotate-180' : ''
-                    }`}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M19 9l-7 7-7-7"
-                    />
-                  </svg>
+                  {showAllCollections ? 'Show Less' : 'Show More'}
                 </button>
               </div>
             )}
           </section>
 
-          {/* 4. Recent Transactions */}
+          {/* Recent Transactions */}
           <section className="flex flex-col">
-            <div className="flex items-center justify-between mb-3.5 px-1">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
                 Recent Transactions
               </span>
             </div>
 
-            <div className="liquid-glass-pill flex items-center justify-between px-2.5 py-2 mb-5">
+            {/* Date Range Pill */}
+            <div className="liquid-glass-pill flex items-center justify-between px-3 py-2 mb-5">
               <button
+                type="button"
                 onClick={() => {
-                  setCurrentWeekOffset(currentWeekOffset - 1);
-                  setShowAllTransactions(false);
+                  setWeekOffset((w) => w - 1);
+                  setShowAllTx(false);
                 }}
-                className="press-scale w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-white/50 dark:hover:bg-white/10"
+                className="press-scale w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-muted)]"
               >
                 ‹
               </button>
-              <div className="text-sm font-bold tracking-tight">
+              <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
                 {weekBounds.rangeLabel}
-              </div>
+              </span>
               <button
+                type="button"
                 onClick={() => {
-                  setCurrentWeekOffset(currentWeekOffset + 1);
-                  setShowAllTransactions(false);
+                  setWeekOffset((w) => w + 1);
+                  setShowAllTx(false);
                 }}
-                className="press-scale w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:bg-white/50 dark:hover:bg-white/10"
+                className="press-scale w-9 h-9 rounded-full flex items-center justify-center text-[var(--text-muted)]"
               >
                 ›
               </button>
             </div>
 
-            {groupedDays.length === 0 ? (
-              <div className="liquid-glass rounded-3xl py-10 text-center text-xs text-[var(--text-muted)]">
-                No transactions recorded for {weekBounds.rangeLabel}.
+            {groupedTransactions.length === 0 ? (
+              <div className="liquid-glass-card py-8 px-4 text-center text-xs text-[var(--text-muted)]">
+                {dataLoaded
+                  ? `No transactions recorded for ${weekBounds.rangeLabel}.`
+                  : 'Loading transactions...'}
               </div>
             ) : (
               <div className="relative">
                 <div className="space-y-5">
-                  {groupedDays.map((group) => {
-                    if (!showAllTransactions && renderedCount >= 5) return null;
-                    const visibleItems = showAllTransactions
-                      ? group.items
-                      : group.items.slice(0, 5 - renderedCount);
-                    renderedCount += visibleItems.length;
+                  {groupedTransactions.map((group) => (
+                    <div key={group.dayKey} className="space-y-2.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] px-1">
+                        {group.dayKey}
+                      </div>
 
-                    return (
-                      <div key={group.dayKey}>
-                        <div className="text-xs font-semibold text-[var(--text-muted)] mb-2.5 px-1">
-                          {group.label}
-                        </div>
-                        <div className="space-y-2.5">
-                          {visibleItems.map((tx) => {
-                            const col = collections.find(
-                              (c) => c.id === tx.collectionId
-                            );
-                            const targetCol =
-                              tx.type === 'transfer'
-                                ? collections.find(
-                                    (c) => c.id === tx.targetCollectionId
-                                  )
-                                : null;
-                            const isDeduct = tx.type === 'deduct';
-                            const isTransfer = tx.type === 'transfer';
-                            const emoji = getCategoryEmoji(tx.category, tx.type);
+                      {group.items.map((tx) => {
+                        const col = collections.find((c) => c.id === tx.collectionId);
+                        const isAdd = tx.type === 'add';
+                        const isTransfer = tx.type === 'transfer';
+                        const emoji = getCategoryEmoji(tx.category, tx.type);
 
-                            const subText = isTransfer
-                              ? `${col ? col.name : 'Wallet'} → ${
-                                  targetCol ? targetCol.name : 'Wallet'
-                                }${tx.note ? ` • ${tx.note}` : ''}`
-                              : `${col ? col.name : 'Wallet'}${
-                                  tx.note ? ` • ${tx.note}` : ''
-                                }`;
-
-                            return (
-                              <div
-                                key={tx.id}
-                                onClick={() => setSelectedTx(tx)}
-                                className="press-scale liquid-glass rounded-full flex items-center justify-between gap-3 px-4 py-3 cursor-pointer"
-                              >
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <span
-                                    className="w-8 h-8 rounded-full flex items-center justify-center text-sm shrink-0 bg-white/60 dark:bg-white/10"
-                                    style={{
-                                      boxShadow: `inset 0 0 0 1.5px ${
-                                        isTransfer
-                                          ? '#3B82F688'
-                                          : col
-                                          ? `${col.color}88`
-                                          : '#64748B55'
-                                      }`,
-                                    }}
-                                  >
-                                    {emoji}
-                                  </span>
-                                  <div className="min-w-0">
-                                    <div className="text-sm font-semibold truncate">
-                                      {tx.category}
-                                    </div>
-                                    <div className="text-xs text-[var(--text-muted)] truncate">
-                                      {subText}
-                                    </div>
-                                  </div>
+                        return (
+                          <button
+                            key={tx.id}
+                            type="button"
+                            onClick={() => setSelectedTx(tx)}
+                            className="press-scale liquid-glass-pill w-full px-4 py-3 flex items-center justify-between gap-3 text-left"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-full bg-white/10 dark:bg-white/5 border border-white/10 flex items-center justify-center text-base shrink-0">
+                                {emoji}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                  {tx.category}
                                 </div>
-                                <div
-                                  className={`text-sm font-bold tabular-nums shrink-0 ${
-                                    isTransfer
-                                      ? 'text-blue-600 dark:text-blue-400'
-                                      : isDeduct
-                                      ? 'text-[#F43F5E]'
-                                      : 'text-[#10B981]'
-                                  }`}
-                                >
-                                  {isTransfer ? '⇄ ' : isDeduct ? '-' : '+'}
-                                  {formatMoney(tx.amount)}
+                                <div className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                                  {col ? col.name : 'Wallet'}
+                                  {tx.note ? ` • ${tx.note}` : ''}
                                 </div>
                               </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
+                            </div>
+
+                            <div
+                              className={`text-sm font-extrabold tabular-nums shrink-0 ${
+                                isAdd
+                                  ? 'text-[#10B981]'
+                                  : isTransfer
+                                  ? 'text-sky-400'
+                                  : 'text-[#F43F5E]'
+                              }`}
+                            >
+                              {isAdd ? '+' : isTransfer ? '' : '−'}
+                              {formatMoney(tx.amount)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
 
-                {!showAllTransactions && totalWeekTxCount > 5 && (
+                {weeklyTransactions.length > 4 && !showAllTx && (
                   <div className="relative -mt-20 pt-16 pb-2 flex justify-center tx-fade-mask">
                     <button
-                      onClick={() => setShowAllTransactions(true)}
-                      className="press-scale liquid-glass-pill px-5 py-2 text-xs font-semibold"
+                      type="button"
+                      onClick={() => setShowAllTx(true)}
+                      className="press-scale liquid-glass-pill px-5 py-2 text-xs font-bold text-[var(--text-primary)]"
                     >
-                      Show All ({totalWeekTxCount})
-                    </button>
-                  </div>
-                )}
-
-                {showAllTransactions && totalWeekTxCount > 5 && (
-                  <div className="pt-3 flex justify-center">
-                    <button
-                      onClick={() => setShowAllTransactions(false)}
-                      className="press-scale liquid-glass-pill px-5 py-2 text-xs font-semibold"
-                    >
-                      Show Less
+                      Show All ({weeklyTransactions.length})
                     </button>
                   </div>
                 )}
@@ -821,265 +816,366 @@ export default function App() {
             )}
           </section>
 
-          {/* 5. Utangs Section */}
+          {/* Utangs Section */}
           <UtangSection
             utangs={utangs}
-            onSelectUtang={handleOpenUtangModal}
+            onSelectUtang={(u) => {
+              setResolvingUtang(u);
+              setResolveTargetColId(collections[0]?.id || 'col_cash');
+            }}
           />
 
-          {/* 6. Statistics Section */}
+          {/* Statistics Section */}
           <StatisticsSection transactions={transactions} />
         </main>
 
-        {/* Quick Action Popup Overlay when '+' is clicked */}
-        {actionMenuOpen && (
+        {/* Floating Bottom "+" Button + Popup Menu */}
+        {fabMenuOpen && (
           <div
-            onClick={() => setActionMenuOpen(false)}
-            className="absolute inset-0 z-30 bg-black/35 backdrop-blur-xs flex flex-col justify-end items-center pb-28 px-6 animate-slide-up"
+            onClick={() => setFabMenuOpen(false)}
+            className="absolute inset-0 z-20 bg-black/45 backdrop-blur-xs flex flex-col items-center justify-end pb-28 px-6 animate-slide-up"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[340px] liquid-glass-strong rounded-[32px] p-3 flex flex-col gap-2.5 shadow-2xl"
+              className="flex flex-col gap-2.5 w-full max-w-[230px]"
             >
               <button
                 type="button"
-                onClick={() => openActionScreen('deduct', entryInitialColId)}
-                className="press-scale w-full py-3.5 px-4 rounded-full bg-[#F43F5E] text-white font-bold text-sm flex items-center justify-between shadow-md shadow-rose-500/20"
+                onClick={() => {
+                  setFabMenuOpen(false);
+                  setEntryModal({
+                    isOpen: true,
+                    mode: 'add',
+                    collectionId: collections[0]?.id || 'col_cash',
+                  });
+                }}
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-[#10B981]"
               >
-                <span className="flex items-center gap-2.5">
-                  <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center text-base">
-                    −
-                  </span>
-                  <span>Deduct</span>
-                </span>
-                <span className="text-xs opacity-85">Expense / Utang</span>
+                <span>＋</span>
+                <span>Add Funds</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => openActionScreen('add', entryInitialColId)}
-                className="press-scale w-full py-3.5 px-4 rounded-full bg-[#10B981] text-white font-bold text-sm flex items-center justify-between shadow-md shadow-emerald-500/20"
+                onClick={() => {
+                  setFabMenuOpen(false);
+                  setEntryModal({
+                    isOpen: true,
+                    mode: 'deduct',
+                    collectionId: collections[0]?.id || 'col_cash',
+                  });
+                }}
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-[#F43F5E]"
               >
-                <span className="flex items-center gap-2.5">
-                  <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center text-base">
-                    +
-                  </span>
-                  <span>Add</span>
-                </span>
-                <span className="text-xs opacity-85">Baon / Tito Gani</span>
+                <span>−</span>
+                <span>Deduct Funds</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => openActionScreen('transfer', entryInitialColId)}
-                className="press-scale w-full py-3.5 px-4 rounded-full bg-blue-600 text-white font-bold text-sm flex items-center justify-between shadow-md shadow-blue-500/20"
+                onClick={() => {
+                  setFabMenuOpen(false);
+                  setEntryModal({
+                    isOpen: true,
+                    mode: 'transfer',
+                    collectionId: collections[0]?.id || 'col_cash',
+                  });
+                }}
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-sky-400"
               >
-                <span className="flex items-center gap-2.5">
-                  <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center text-base">
-                    ⇄
-                  </span>
-                  <span>Transfer</span>
-                </span>
-                <span className="text-xs opacity-85">Between Wallets</span>
+                <span>🔁</span>
+                <span>Transfer</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Liquid Glass Floating Bottom '+' Dock */}
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 z-30 pb-5 pt-6 flex items-center justify-center bg-gradient-to-t from-[var(--bg-page)] via-[var(--bg-page)]/85 to-transparent">
-          <div className="pointer-events-auto liquid-glass-pill p-1.5 shadow-xl">
+        <div className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-5 pt-6 flex justify-center bg-gradient-to-t from-[var(--bg-page)] via-[var(--bg-page)]/85 to-transparent">
+          <div className="pointer-events-auto liquid-glass-pill p-1.5">
             <button
-              onClick={() => {
-                setEntryInitialColId(collections[0]?.id || 'col_cash');
-                setActionMenuOpen((prev) => !prev);
-              }}
-              aria-label="Open Actions Menu"
-              className="press-scale w-14 h-14 rounded-full bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-md flex items-center justify-center text-2xl font-bold transition-transform duration-200"
-              style={{
-                transform: actionMenuOpen ? 'rotate(45deg)' : 'rotate(0deg)',
-              }}
+              type="button"
+              onClick={() => setFabMenuOpen((v) => !v)}
+              aria-label="Open Actions"
+              className={`press-scale w-14 h-14 rounded-full bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] shadow-lg flex items-center justify-center transition-transform ${
+                fabMenuOpen ? 'rotate-45' : ''
+              }`}
             >
-              +
+              <span className="text-2xl font-bold leading-none">+</span>
             </button>
           </div>
         </div>
 
-        {/* Dedicated Single-Mode Entry Screen (Add, Deduct, or Transfer) */}
+        {/* Fullscreen Add / Deduct / Transfer Modal */}
         <EntryModal
-          isOpen={entryModalOpen}
-          mode={entryMode}
-          onClose={() => setEntryModalOpen(false)}
+          isOpen={entryModal.isOpen}
+          mode={entryModal.mode}
+          onClose={() => setEntryModal((prev) => ({ ...prev, isOpen: false }))}
           collections={collections}
-          initialCollectionId={entryInitialColId}
-          onSubmitEntry={handleEntrySubmit}
+          initialCollectionId={entryModal.collectionId}
+          onSubmitEntry={handleSubmitEntry}
+          onToast={showToast}
         />
 
-        {/* Modal: New Collection (PHP Only) */}
+        {/* New Collection Modal */}
         {newColModalOpen && (
-          <div className="absolute inset-0 z-40 bg-black/45 backdrop-blur-xs flex items-end justify-center">
-            <div className="w-full liquid-glass-strong rounded-t-3xl p-6 animate-slide-up">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-base font-bold">New Collection</h3>
+          <div className="absolute inset-0 z-40 bg-black/60 backdrop-blur-xs flex items-end justify-center">
+            <div className="w-full liquid-glass-card rounded-b-none p-6 animate-slide-up space-y-4 max-h-[90dvh] overflow-y-auto no-scrollbar">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className="w-3.5 h-3.5 rounded-full border border-white/40 shadow-xs"
+                    style={{ backgroundColor: newColColor }}
+                  />
+                  <h3 className="text-base font-extrabold">New Collection</h3>
+                </div>
                 <button
+                  type="button"
                   onClick={() => setNewColModalOpen(false)}
-                  className="liquid-glass-pill w-8 h-8 flex items-center justify-center text-[var(--text-muted)]"
+                  className="text-sm text-[var(--text-muted)]"
                 >
                   ✕
                 </button>
               </div>
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1.5">
-                    Collection Name
-                  </label>
-                  <input
-                    type="text"
-                    value={newColName}
-                    onChange={(e) => setNewColName(e.target.value)}
-                    placeholder="e.g., BPI Savings, GoTyme"
-                    className="w-full px-4 py-3 rounded-full text-sm liquid-glass focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1.5">
-                    Circle Color
-                  </label>
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    {SWATCH_COLORS.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() => setNewColColor(hex)}
-                        className={`w-7 h-7 rounded-full ${
-                          newColColor === hex
-                            ? 'scale-110 ring-2 ring-offset-2 ring-slate-900 dark:ring-white'
-                            : 'opacity-75'
-                        }`}
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-muted)] mb-1.5">
-                    Initial Balance (₱)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={newColBalance}
-                    onChange={(e) => setNewColBalance(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-4 py-3 rounded-full text-sm font-bold tabular-nums liquid-glass focus:outline-none"
-                  />
-                </div>
-                <button
-                  onClick={handleCreateCollection}
-                  className="press-scale w-full py-3.5 rounded-full font-bold text-sm bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B]"
-                >
-                  Create Collection
-                </button>
+
+              <div>
+                <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5">
+                  Collection Name
+                </label>
+                <input
+                  type="text"
+                  value={newColName}
+                  onChange={(e) => setNewColName(e.target.value)}
+                  placeholder="e.g., BPI Savings, GoTyme"
+                  className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass-pill focus:outline-none"
+                />
               </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-[var(--text-muted)]">
+                    Color Dot
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomSpectrum((v) => !v)}
+                    className="text-[11px] font-bold text-emerald-400 hover:underline"
+                  >
+                    {showCustomSpectrum ? 'Hide Custom Spectrum' : 'Custom Spectrum'}
+                  </button>
+                </div>
+
+                {/* ROYGBIV Presets + Rainbow Custom Trigger */}
+                <div className="flex items-center justify-between gap-2">
+                  {SWATCH_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => {
+                        setNewColColor(hex);
+                        setHsvColor(hexToHsv(hex));
+                      }}
+                      className={`w-7 h-7 rounded-full transition-transform shrink-0 ${
+                        newColColor.toUpperCase() === hex
+                          ? 'scale-115 ring-2 ring-white'
+                          : 'opacity-85'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomSpectrum((v) => !v)}
+                    aria-label="Open Custom Color Picker"
+                    className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-extrabold text-white shadow-xs transition-transform ${
+                      showCustomSpectrum ? 'scale-115 ring-2 ring-white' : ''
+                    }`}
+                    style={{
+                      background:
+                        'conic-gradient(#EF4444, #F97316, #EAB308, #10B981, #3B82F6, #6366F1, #8B5CF6, #EF4444)',
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+
+                {/* Visual 2D Saturation/Brightness Box + Rainbow Hue Slider */}
+                {showCustomSpectrum && (
+                  <div className="p-3 rounded-2xl liquid-glass-card border border-white/15 space-y-3">
+                    {/* 2D Saturation & Brightness Gradient */}
+                    <div
+                      ref={satBoxRef}
+                      onMouseDown={(e) => {
+                        setDraggingPicker('sat');
+                        updateSatValFromEvent(e.clientX, e.clientY);
+                      }}
+                      onTouchStart={(e) => {
+                        const pt = e.touches[0];
+                        setDraggingPicker('sat');
+                        updateSatValFromEvent(pt.clientX, pt.clientY);
+                      }}
+                      className="relative w-full h-32 rounded-xl overflow-hidden cursor-crosshair select-none touch-none"
+                      style={{
+                        backgroundColor: `hsl(${hsvColor.h}, 100%, 50%)`,
+                        backgroundImage:
+                          'linear-gradient(to top, #000000, transparent), linear-gradient(to right, #FFFFFF, transparent)',
+                      }}
+                    >
+                      <div
+                        className="pointer-events-none absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_4px_rgba(0,0,0,0.8)]"
+                        style={{
+                          left: `${hsvColor.s * 100}%`,
+                          top: `${(1 - hsvColor.v) * 100}%`,
+                          backgroundColor: newColColor,
+                        }}
+                      />
+                    </div>
+
+                    {/* Rainbow Hue Slider */}
+                    <div
+                      ref={hueBarRef}
+                      onMouseDown={(e) => {
+                        setDraggingPicker('hue');
+                        updateHueFromEvent(e.clientX);
+                      }}
+                      onTouchStart={(e) => {
+                        const pt = e.touches[0];
+                        setDraggingPicker('hue');
+                        updateHueFromEvent(pt.clientX);
+                      }}
+                      className="relative w-full h-3.5 rounded-full cursor-pointer select-none touch-none"
+                      style={{
+                        background:
+                          'linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+                      }}
+                    >
+                      <div
+                        className="pointer-events-none absolute top-1/2 w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-slate-900 shadow-md"
+                        style={{
+                          left: `${(hsvColor.h / 360) * 100}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5">
+                  Initial Balance (PHP)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={newColBalance}
+                  onChange={(e) => setNewColBalance(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass-pill focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveNewCollection}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm bg-[#10B981] text-white"
+              >
+                Create Collection
+              </button>
             </div>
           </div>
         )}
 
-        {/* Modal: Transaction Detail */}
+        {/* Transaction Detail Modal */}
         {selectedTx && (
-          <div className="absolute inset-0 z-40 bg-black/45 backdrop-blur-xs flex items-end justify-center">
-            <div className="w-full liquid-glass-strong rounded-t-3xl p-6 animate-slide-up">
-              <div className="flex items-center justify-between mb-3">
-                <span className="liquid-glass-pill px-3 py-1 text-xs font-semibold flex items-center gap-1.5">
-                  <span>{getCategoryEmoji(selectedTx.category, selectedTx.type)}</span>
-                  <span>{selectedTx.category}</span>
+          <div className="absolute inset-0 z-40 bg-black/60 backdrop-blur-xs flex items-end justify-center">
+            <div className="w-full liquid-glass-card rounded-b-none p-6 animate-slide-up space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="liquid-glass-pill px-3 py-1 text-xs font-bold">
+                  {getCategoryEmoji(selectedTx.category, selectedTx.type)}{' '}
+                  {selectedTx.category}
                 </span>
                 <button
+                  type="button"
                   onClick={() => setSelectedTx(null)}
-                  className="liquid-glass-pill w-8 h-8 flex items-center justify-center text-[var(--text-muted)]"
+                  className="text-sm text-[var(--text-muted)]"
                 >
                   ✕
                 </button>
               </div>
-              <div className="text-3xl font-extrabold tabular-nums mb-1">
-                {selectedTx.type === 'transfer'
-                  ? '⇄ '
-                  : selectedTx.type === 'deduct'
-                  ? '-'
-                  : '+'}
+
+              <div className="text-3xl font-extrabold tabular-nums">
+                {selectedTx.type === 'add'
+                  ? '+'
+                  : selectedTx.type === 'transfer'
+                  ? ''
+                  : '−'}
                 {formatMoney(selectedTx.amount)}
               </div>
-              {selectedTx.type === 'transfer' && (
-                <div className="text-xs font-semibold text-blue-600 dark:text-blue-400 mb-1">
-                  {collections.find((c) => c.id === selectedTx.collectionId)?.name || 'Wallet'} →{' '}
-                  {collections.find((c) => c.id === selectedTx.targetCollectionId)?.name || 'Wallet'}
-                </div>
-              )}
-              <div className="text-xs text-[var(--text-muted)] mb-5">
+
+              <div className="text-xs text-[var(--text-muted)]">
+                {collections.find((c) => c.id === selectedTx.collectionId)?.name ||
+                  'Wallet'}{' '}
+                •{' '}
                 {new Date(selectedTx.date).toLocaleString('en-US', {
                   weekday: 'short',
-                  month: 'long',
+                  month: 'short',
                   day: 'numeric',
                   hour: 'numeric',
                   minute: '2-digit',
                 })}
               </div>
 
-              {selectedTx.note && selectedTx.note.trim() !== '' && (
-                <div className="liquid-glass text-sm p-3.5 rounded-2xl mb-5">
+              {selectedTx.note && (
+                <div className="liquid-glass-pill px-4 py-2.5 text-sm">
                   {selectedTx.note}
                 </div>
               )}
 
               <button
+                type="button"
                 onClick={() => handleDeleteTransaction(selectedTx)}
-                className="press-scale w-full py-3 rounded-full font-bold text-sm text-white bg-[#F43F5E]"
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#F43F5E]"
               >
-                Delete Entry & Revert Balance
+                Delete Entry &amp; Revert Balance
               </button>
             </div>
           </div>
         )}
 
-        {/* Modal: Resolve Utang */}
-        {selectedUtang && (
-          <div className="absolute inset-0 z-40 bg-black/45 backdrop-blur-xs flex items-end justify-center">
-            <div className="w-full liquid-glass-strong rounded-t-3xl p-6 animate-slide-up">
-              <div className="flex items-center justify-between mb-3">
-                <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                  🤝 Utang Record
+        {/* Resolve Utang Modal (Asks where payment went & credits that collection) */}
+        {resolvingUtang && (
+          <div className="absolute inset-0 z-40 bg-black/60 backdrop-blur-xs flex items-end justify-center">
+            <div className="w-full liquid-glass-card rounded-b-none p-6 animate-slide-up space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="liquid-glass-pill px-3 py-1 text-xs font-bold text-amber-400">
+                  🤝 Resolve Utang
                 </span>
                 <button
-                  onClick={() => setSelectedUtang(null)}
-                  className="liquid-glass-pill w-8 h-8 flex items-center justify-center text-[var(--text-muted)]"
+                  type="button"
+                  onClick={() => setResolvingUtang(null)}
+                  className="text-sm text-[var(--text-muted)]"
                 >
                   ✕
                 </button>
               </div>
-              <div className="text-xl font-extrabold">{selectedUtang.name}</div>
-              <div className="text-3xl font-extrabold tabular-nums text-amber-600 dark:text-amber-400 my-1">
-                {formatMoney(selectedUtang.amount)}
-              </div>
-              <div className="text-xs text-[var(--text-muted)] mb-4">
-                {getCategoryEmoji(selectedUtang.reason)} {selectedUtang.reason} •{' '}
-                {new Date(selectedUtang.date).toLocaleDateString('en-US', {
-                  month: 'long',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-              </div>
 
-              {selectedUtang.note && selectedUtang.note.trim() !== '' && (
-                <div className="liquid-glass text-sm p-3.5 rounded-2xl mb-4">
-                  {selectedUtang.note}
+              <div>
+                <div className="text-lg font-extrabold">{resolvingUtang.name}</div>
+                <div className="text-3xl font-extrabold tabular-nums text-amber-400 mt-0.5">
+                  {formatMoney(resolvingUtang.amount)}
                 </div>
-              )}
+                {resolvingUtang.note && (
+                  <p className="text-xs text-[var(--text-muted)] mt-1">
+                    {resolvingUtang.note}
+                  </p>
+                )}
+              </div>
 
-              <div className="mb-5">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2 px-1">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
                   Where did the payment go?
                 </label>
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <div className="flex flex-wrap gap-2">
                   {collections.map((col) => {
                     const isSelected = col.id === resolveTargetColId;
                     return (
@@ -1087,10 +1183,10 @@ export default function App() {
                         key={col.id}
                         type="button"
                         onClick={() => setResolveTargetColId(col.id)}
-                        className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all ${
+                        className={`press-scale flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold ${
                           isSelected
-                            ? 'bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-sm'
-                            : 'liquid-glass text-[var(--text-primary)]'
+                            ? 'bg-[#10B981] text-white'
+                            : 'liquid-glass-pill text-[var(--text-primary)]'
                         }`}
                       >
                         <span
@@ -1098,9 +1194,6 @@ export default function App() {
                           style={{ backgroundColor: col.color }}
                         />
                         <span>{col.name}</span>
-                        <span className="opacity-70 tabular-nums">
-                          {formatMoney(col.balance)}
-                        </span>
                       </button>
                     );
                   })}
@@ -1108,14 +1201,11 @@ export default function App() {
               </div>
 
               <button
-                onClick={() =>
-                  handleSettleUtang(selectedUtang, resolveTargetColId)
-                }
-                className="press-scale w-full py-3.5 rounded-full font-bold text-sm text-white bg-[#10B981] shadow-lg shadow-emerald-500/25"
+                type="button"
+                onClick={handleConfirmResolveUtang}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#10B981]"
               >
-                Resolve Utang & Add to{' '}
-                {collections.find((c) => c.id === resolveTargetColId)?.name ||
-                  'Wallet'}
+                Resolve &amp; Add to Collection
               </button>
             </div>
           </div>

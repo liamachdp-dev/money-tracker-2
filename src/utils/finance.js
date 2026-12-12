@@ -1,12 +1,15 @@
+export const CURRENCIES = {
+  PHP: { symbol: '₱', rateToPHP: 1.0, label: 'PHP ₱' },
+};
+
 export const SWATCH_COLORS = [
-  '#10B981',
-  '#007DFE',
-  '#00B259',
-  '#8B5CF6',
-  '#F59E0B',
-  '#EC4899',
-  '#06B6D4',
-  '#F43F5E',
+  '#EF4444', // Red
+  '#F97316', // Orange
+  '#EAB308', // Yellow
+  '#10B981', // Green
+  '#3B82F6', // Blue
+  '#6366F1', // Indigo
+  '#8B5CF6', // Violet
 ];
 
 export const CATEGORY_COLORS = {
@@ -18,7 +21,6 @@ export const CATEGORY_COLORS = {
   'Tito Gani': '#06B6D4',
   Income: '#10B981',
   Allowance: '#06B6D4',
-  Transfer: '#3B82F6',
 };
 
 export const PRIMARY_CATEGORIES = [
@@ -28,32 +30,28 @@ export const PRIMARY_CATEGORIES = [
   { id: 'Others', label: 'Others', icon: '📝' },
 ];
 
-export const ADD_SOURCES = [
-  { id: 'Baon', label: 'Baon', icon: '🎒' },
-  { id: 'Tito Gani', label: 'Tito Gani', icon: '💵' },
-  { id: 'Custom', label: 'Custom', icon: '📝' },
-];
-
-export function getCategoryEmoji(category, type = 'deduct') {
-  if (type === 'transfer' || category === 'Transfer') return '🔁';
-  const normalized = (category || '').trim().toLowerCase();
-  if (normalized === 'food') return '🍔';
-  if (normalized === 'transpo') return '🚌';
-  if (normalized === 'school') return '📚';
-  if (normalized === 'baon') return '🎒';
-  if (normalized === 'tito gani') return '💵';
-  if (normalized === 'income' || normalized === 'allowance') return '💰';
-  if (normalized === 'utang') return '🤝';
+export function getCategoryEmoji(category = '', type = 'deduct') {
+  if (type === 'transfer') return '🔁';
+  const key = String(category || '').toLowerCase();
+  if (key.includes('food')) return '🍔';
+  if (key.includes('transpo')) return '🚌';
+  if (key.includes('school')) return '📚';
+  if (key.includes('baon')) return '🎒';
+  if (key.includes('tito gani')) return '💵';
+  if (key.includes('utang')) return '🤝';
+  if (type === 'add' || key.includes('income') || key.includes('allowance')) return '💰';
   return '📝';
 }
 
-export function formatMoney(amount) {
+export function formatMoney(amount, currencyCode = 'PHP') {
+  const curr = CURRENCIES[currencyCode] || CURRENCIES.PHP;
   const num = Number(amount) || 0;
+  const sign = num < 0 ? '-' : '';
   const formatted = Math.abs(num).toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  return `₱${formatted}`;
+  return `${sign}${curr.symbol}${formatted}`;
 }
 
 export function getReferenceWeekBounds(weekOffset = 0) {

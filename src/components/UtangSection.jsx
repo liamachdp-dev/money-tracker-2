@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { formatMoney, getCategoryEmoji } from '../utils/finance';
 
-export default function UtangSection({ utangs, onSelectUtang }) {
+export default function UtangSection({ utangs = [], onSelectUtang }) {
   const sortedUtangs = useMemo(
     () =>
       [...utangs].sort(
@@ -10,25 +10,28 @@ export default function UtangSection({ utangs, onSelectUtang }) {
     [utangs]
   );
 
-  const totalPHP = useMemo(
-    () => sortedUtangs.reduce((sum, u) => sum + (Number(u.amount) || 0), 0),
+  const totalUtang = useMemo(
+    () =>
+      sortedUtangs.reduce((sum, u) => sum + (Number(u.amount) || 0), 0),
     [sortedUtangs]
   );
 
   return (
-    <section className="pt-2 border-t border-[var(--border-subtle)]/70 flex flex-col gap-3.5">
-      <div className="flex items-center justify-between pt-2 px-1">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+    <section className="pt-4 border-t border-black/10 dark:border-white/10 flex flex-col gap-3">
+      {/* Header + Total Pill */}
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
           Utangs
         </span>
-        <span className="liquid-glass-pill px-3 py-1 text-xs font-bold tabular-nums text-amber-600 dark:text-amber-400">
-          Total: {formatMoney(totalPHP)}
+        <span className="liquid-glass-pill px-3.5 py-1 text-xs font-extrabold tabular-nums text-amber-400">
+          Total: {formatMoney(totalUtang)}
         </span>
       </div>
 
+      {/* Utang Rows (Matching Recent Transactions Pill Layout) */}
       {sortedUtangs.length === 0 ? (
-        <div className="liquid-glass py-5 px-4 rounded-3xl text-center text-xs text-[var(--text-muted)]">
-          No pending utangs. Select "Utang" when deducting to log one.
+        <div className="liquid-glass-card py-6 px-4 text-center text-xs text-[var(--text-muted)]">
+          No pending utangs. Toggle &ldquo;Utang&rdquo; when deducting to log one.
         </div>
       ) : (
         <div className="space-y-2.5">
@@ -38,31 +41,34 @@ export default function UtangSection({ utangs, onSelectUtang }) {
               month: 'short',
               day: 'numeric',
             });
-            const emoji = getCategoryEmoji(u.reason);
-            const reasonAndNote = u.note
-              ? `${emoji} ${u.reason} • ${u.note}`
-              : `${emoji} ${u.reason}`;
+            const emoji = getCategoryEmoji(u.reason, 'deduct');
 
             return (
-              <div
+              <button
                 key={u.id}
-                onClick={() => onSelectUtang(u)}
-                className="press-scale liquid-glass grid grid-cols-[1fr_0.75fr_1.5fr_0.95fr] items-center gap-2 px-4 py-3 rounded-full cursor-pointer"
+                type="button"
+                onClick={() => onSelectUtang?.(u)}
+                className="press-scale liquid-glass-pill w-full px-4 py-3 flex items-center justify-between gap-3 text-left"
               >
-                <span className="text-xs font-bold truncate">{u.name}</span>
-                <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
-                  {shortDate}
-                </span>
-                <span
-                  title={reasonAndNote}
-                  className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white/50 dark:bg-white/10 truncate"
-                >
-                  {reasonAndNote}
-                </span>
-                <span className="text-xs font-extrabold tabular-nums text-amber-600 dark:text-amber-400 text-right truncate">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-white/10 dark:bg-white/5 border border-white/10 flex items-center justify-center text-base shrink-0">
+                    {emoji}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                      {u.name}
+                    </div>
+                    <div className="text-[11px] font-medium text-[var(--text-muted)] truncate">
+                      {shortDate}
+                      {u.note ? ` • ${u.note}` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-sm font-extrabold tabular-nums text-amber-400 shrink-0">
                   {formatMoney(u.amount)}
-                </span>
-              </div>
+                </div>
+              </button>
             );
           })}
         </div>

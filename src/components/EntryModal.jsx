@@ -1,63 +1,76 @@
 import React, { useEffect, useState } from 'react';
-import {
-  ADD_SOURCES,
-  PRIMARY_CATEGORIES,
-  formatMoney,
-} from '../utils/finance';
+import { PRIMARY_CATEGORIES, formatMoney } from '../utils/finance';
+
+const ADD_SOURCES = [
+  { id: 'Baon', label: 'Baon', icon: '🎒' },
+  { id: 'Tito Gani', label: 'Tito Gani', icon: '💵' },
+  { id: 'Custom', label: 'Custom', icon: '📝' },
+];
 
 export default function EntryModal({
   isOpen,
   mode = 'deduct', // 'add' | 'deduct' | 'transfer'
   onClose,
-  collections,
+  collections = [],
   initialCollectionId,
   onSubmitEntry,
+  onToast,
 }) {
-  const [selectedCollectionId, setSelectedCollectionId] = useState(
-    initialCollectionId || collections[0]?.id || 'col_cash'
-  );
-  const [targetCollectionId, setTargetCollectionId] = useState(
-    collections[1]?.id || collections[0]?.id || 'col_gcash'
-  );
+  const [selectedCollectionId, setSelectedCollectionId] = useState('');
+  const [targetCollectionId, setTargetCollectionId] = useState('');
   const [amountStr, setAmountStr] = useState('0');
-  const [category, setCategory] = useState('Food');
-  const [customReason, setCustomReason] = useState('');
+  const [deductCategory, setDeductCategory] = useState('Food');
+  const [customDeductReason, setCustomDeductReason] = useState('');
   const [addSource, setAddSource] = useState('Baon');
-  const [customSource, setCustomSource] = useState('');
+  const [customAddSource, setCustomAddSource] = useState('');
   const [isUtang, setIsUtang] = useState(false);
   const [utangPersons, setUtangPersons] = useState([{ name: '', amount: '' }]);
   const [note, setNote] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
-    const defaultFrom = initialCollectionId || collections[0]?.id || 'col_cash';
+    const defaultFrom =
+      initialCollectionId && collections.some((c) => c.id === initialCollectionId)
+        ? initialCollectionId
+        : collections[0]?.id || '';
     const defaultTo =
-      collections.find((c) => c.id !== defaultFrom)?.id || defaultFrom;
+      collections.find((c) => c.id !== defaultFrom)?.id || collections[0]?.id || '';
 
     setSelectedCollectionId(defaultFrom);
     setTargetCollectionId(defaultTo);
     setAmountStr('0');
-    setCategory('Food');
-    setCustomReason('');
+    setDeductCategory('Food');
+    setCustomDeductReason('');
     setAddSource('Baon');
-    setCustomSource('');
+    setCustomAddSource('');
     setIsUtang(false);
     setUtangPersons([{ name: '', amount: '' }]);
     setNote('');
   }, [isOpen, mode, initialCollectionId, collections]);
 
+  const numericAmount = parseFloat(amountStr) || 0;
+  const hasValidAmount = numericAmount > 0;
+
+  // Auto-close Utang split if user erases amount back to 0 (must stay above early return)
+  useEffect(() => {
+    if (!hasValidAmount && isUtang) {
+      setIsUtang(false);
+    }
+  }, [hasValidAmount, isUtang]);
+
+  if (!isOpen) return null;
+
   const pressKey = (digit) => {
     setAmountStr((prev) => {
       if (digit === '.') {
-        if (prev.includes('.')) return prev;
-        return prev + '.';
+        return prev.includes('.') ? prev : `${prev}.`;
       }
       if (prev.includes('.')) {
         const decimals = prev.split('.')[1];
         if (decimals.length >= 2) return prev;
       }
       if (prev.replace('.', '').length >= 9) return prev;
-      return prev === '0' ? digit : prev + digit;
+      return prev === '0' ? digit : `${prev}${digit}`;
     });
   };
 
@@ -65,66 +78,143 @@ export default function EntryModal({
     setAmountStr((prev) => (prev.length <= 1 ? '0' : prev.slice(0, -1)));
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e) => {
-      const tag = document.activeElement?.tagName;
-      if (tag && ['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
-      if (e.key >= '0' && e.key <= '9') {
-        e.preventDefault();
-        pressKey(e.key);
-      } else if (e.key === '.') {
-        e.preventDefault();
-        pressKey('.');
-      } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        pressBackspace();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const totalUtangAllocated = utangPersons.reduce(
+    (sum, p) => sum + (parseFloat(p.amount) || 0),
+    0
+  );
+  const remainingFromTotal = Math.max(
+    0,
+    Number((numericAmount - totalUtangAllocated).toFixed(2))
+  );
 
-  if (!isOpen) return null;
+  const handleUtangAmountChange = (idx, rawVal) => {
+    if (rawVal === '') {
+      setUtangPersons((prev) =>
+        prev.map((item, i) => (i === idx ? { ...item, amount: '' } : item))
+      );
+      return;
+    }
+
+    const parsed = parseFloat(rawVal);
+    if (Number.isNaN(parsed) || parsed < 0) return;
+
+    const otherSum = utangPersons.reduce(
+      (sum, p, i) => (i === idx ? sum : sum + (parseFloat(p.amount) || 0)),
+      0
+    );
+    const maxAllowedForRow = Math.max(
+      0,
+      Number((numericAmount - otherSum).toFixed(2))
+    );
+
+    if (parsed > maxAllowedForRow) {
+      onToast?.(
+        `Utang split cannot exceed ${formatMoney(numericAmount)}`,
+        'rose'
+      );
+      setUtangPersons((prev) =>
+        prev.map((item, i) =>
+          i === idx ? { ...item, amount: String(maxAllowedForRow) } : item
+        )
+      );
+      return;
+    }
+
+    setUtangPersons((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, amount: rawVal } : item))
+    );
+  };
 
   const parts = amountStr.split('.');
   const intFormatted = Number(parts[0] || '0').toLocaleString('en-US');
-  const displayAmount =
-    parts.length > 1 ? `${intFormatted}.${parts[1]}` : intFormatted;
+  const displayAmount = parts.length > 1 ? `${intFormatted}.${parts[1]}` : intFormatted;
 
   const handleConfirm = () => {
     const rawAmount = parseFloat(amountStr);
-    if (!rawAmount || rawAmount <= 0) return;
-
-    let finalCategory = 'Others';
-    if (mode === 'transfer') {
-      finalCategory = 'Transfer';
-    } else if (mode === 'add') {
-      finalCategory =
-        addSource === 'Custom' ? customSource.trim() || 'Income' : addSource;
-    } else {
-      finalCategory =
-        category === 'Others' ? customReason.trim() || 'Others' : category;
+    if (!rawAmount || rawAmount <= 0) {
+      onToast?.('Enter an amount greater than ₱0', 'rose');
+      return;
     }
 
-    // Strictly passes exact mode ('add' | 'deduct' | 'transfer')
-    onSubmitEntry({
-      actionType: mode,
-      rawAmount,
+    if (!selectedCollectionId) {
+      onToast?.('Please select a collection', 'rose');
+      return;
+    }
+
+    if (mode === 'transfer') {
+      if (!targetCollectionId || targetCollectionId === selectedCollectionId) {
+        onToast?.('Select a different destination collection', 'rose');
+        return;
+      }
+      onSubmitEntry?.({
+        actionType: 'transfer',
+        amount: Number(rawAmount.toFixed(2)),
+        collectionId: selectedCollectionId,
+        targetCollectionId,
+        category: 'Transfer',
+        note: note.trim(),
+      });
+      return;
+    }
+
+    if (mode === 'add') {
+      const finalSource =
+        addSource === 'Custom'
+          ? customAddSource.trim() || 'Custom Income'
+          : addSource;
+
+      onSubmitEntry?.({
+        actionType: 'add',
+        amount: Number(rawAmount.toFixed(2)),
+        collectionId: selectedCollectionId,
+        category: finalSource,
+        note: note.trim(),
+      });
+      return;
+    }
+
+    // mode === 'deduct'
+    const finalReason =
+      deductCategory === 'Others'
+        ? customDeductReason.trim() || 'Others'
+        : deductCategory;
+
+    let validUtangs = [];
+    if (isUtang) {
+      validUtangs = utangPersons
+        .map((p) => ({
+          name: p.name.trim(),
+          amount: parseFloat(p.amount),
+        }))
+        .filter((p) => p.name && p.amount > 0);
+
+      if (validUtangs.length === 0) {
+        onToast?.('Enter at least one person & amount for Utang', 'rose');
+        return;
+      }
+
+      const utangSum = validUtangs.reduce((sum, p) => sum + p.amount, 0);
+      if (utangSum > Number(rawAmount.toFixed(2)) + 0.001) {
+        onToast?.(
+          `Total Utang (${formatMoney(utangSum)}) cannot exceed ${formatMoney(rawAmount)}`,
+          'rose'
+        );
+        return;
+      }
+    }
+
+    onSubmitEntry?.({
+      actionType: 'deduct',
+      amount: Number(rawAmount.toFixed(2)),
       collectionId: selectedCollectionId,
-      targetCollectionId:
-        mode === 'transfer' ? targetCollectionId : undefined,
-      category: finalCategory,
+      category: finalReason,
       note: note.trim(),
-      isUtang: mode === 'deduct' ? isUtang : false,
-      utangPersons: mode === 'deduct' ? utangPersons : [],
+      isUtang,
+      utangPersons: validUtangs,
     });
   };
 
-  const screenTitle =
+  const titleText =
     mode === 'add'
       ? 'Add Funds'
       : mode === 'transfer'
@@ -132,29 +222,44 @@ export default function EntryModal({
       : 'Deduct Funds';
 
   return (
-    <section className="absolute inset-0 z-40 liquid-canvas flex flex-col justify-between px-6 pt-6 pb-7 overflow-y-auto no-scrollbar animate-slide-up">
-      {/* Top Bar (PHP Only) */}
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close Entry Screen"
-          className="press-scale liquid-glass-pill w-9 h-9 flex items-center justify-center text-[var(--text-primary)]"
-        >
-          ✕
-        </button>
+    <div
+      onClick={onClose}
+      className="absolute inset-0 z-30 bg-black/60 backdrop-blur-xs flex flex-col justify-end pt-10"
+    >
+      <section
+        onClick={(e) => e.stopPropagation()}
+        className="ambient-canvas relative w-full max-h-full rounded-t-[36px] border-t-2 border-white/30 dark:border-white/20 bg-[var(--bg-page)] shadow-[0_-20px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden animate-slide-up"
+      >
+        <div className="ambient-blotch-mid" />
 
-        <h2 className="text-base font-bold tracking-tight">{screenTitle}</h2>
+        {/* Distinct Panel Grab Handle + Header */}
+        <div className="relative z-10 shrink-0 px-5 pt-3 pb-3 border-b border-black/5 dark:border-white/10 bg-white/40 dark:bg-white/[0.03] backdrop-blur-md">
+          <div className="w-11 h-1.5 rounded-full bg-slate-400/50 dark:bg-white/25 mx-auto mb-3" />
 
-        <div className="w-9 h-9" />
-      </div>
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="press-scale liquid-glass-pill w-10 h-10 flex items-center justify-center text-[var(--text-primary)]"
+            >
+              ✕
+            </button>
 
-      {/* Collection Selector(s) */}
-      {mode === 'transfer' ? (
-        <div className="mt-4 space-y-3">
+            <h2 className="text-base font-extrabold tracking-tight text-[var(--text-primary)]">
+              {titleText}
+            </h2>
+
+            <div className="w-10" />
+          </div>
+        </div>
+
+        {/* Scrollable Panel Body */}
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 flex flex-col gap-3.5">
+          {/* Collection Picker */}
           <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5 px-1">
-              From Collection (Deducts here)
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
+              {mode === 'transfer' ? 'From Collection' : 'Select Collection'}
             </label>
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               {collections.map((col) => {
@@ -165,19 +270,19 @@ export default function EntryModal({
                     type="button"
                     onClick={() => {
                       setSelectedCollectionId(col.id);
-                      if (col.id === targetCollectionId) {
-                        const alt = collections.find((c) => c.id !== col.id);
-                        if (alt) setTargetCollectionId(alt.id);
+                      if (mode === 'transfer' && col.id === targetCollectionId) {
+                        const next = collections.find((c) => c.id !== col.id);
+                        if (next) setTargetCollectionId(next.id);
                       }
                     }}
-                    className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all ${
+                    className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold transition-all ${
                       isSelected
-                        ? 'bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-sm'
-                        : 'liquid-glass text-[var(--text-primary)]'
+                        ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] shadow-md'
+                        : 'liquid-glass-pill text-[var(--text-primary)]'
                     }`}
                   >
                     <span
-                      className="w-2.5 h-2.5 rounded-full"
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: col.color }}
                     />
                     <span>{col.name}</span>
@@ -190,317 +295,292 @@ export default function EntryModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5 px-1">
-              To Collection (Adds here)
-            </label>
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {collections.map((col) => {
-                const isSelected = col.id === targetCollectionId;
-                const isDisabled = col.id === selectedCollectionId;
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    disabled={isDisabled}
-                    onClick={() => setTargetCollectionId(col.id)}
-                    className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all ${
-                      isDisabled
-                        ? 'opacity-35 cursor-not-allowed liquid-glass'
-                        : isSelected
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : 'liquid-glass text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: col.color }}
-                    />
-                    <span>{col.name}</span>
-                    <span className="opacity-70 tabular-nums">
-                      {formatMoney(col.balance)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-4">
-          <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2 px-1">
-            {mode === 'deduct'
-              ? 'Deduct From Collection'
-              : 'Add To Collection'}
-          </label>
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-            {collections.map((col) => {
-              const isSelected = col.id === selectedCollectionId;
-              return (
-                <button
-                  key={col.id}
-                  type="button"
-                  onClick={() => setSelectedCollectionId(col.id)}
-                  className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-all ${
-                    isSelected
-                      ? 'bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-sm'
-                      : 'liquid-glass text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: col.color }}
-                  />
-                  <span>{col.name}</span>
-                  <span className="opacity-70 tabular-nums">
-                    {formatMoney(col.balance)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Liquid Glass Big Amount Readout */}
-      <div className="my-4 py-4 px-4 rounded-[30px] liquid-glass text-center">
-        <div className="flex items-baseline justify-center gap-1 overflow-hidden">
-          <span className="text-2xl font-bold text-[var(--text-muted)]">₱</span>
-          <span className="text-[42px] leading-none font-extrabold tracking-tight tabular-nums">
-            {displayAmount}
-          </span>
-        </div>
-      </div>
-
-      {/* Mode-Specific Options */}
-      {mode === 'deduct' && (
-        <div>
-          <div className="flex items-center justify-between mb-2 px-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Reason
-            </span>
-            <span className="text-xs font-semibold">
-              {isUtang ? `${category} + Utang` : category}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-5 gap-2">
-            {PRIMARY_CATEGORIES.map((cat) => {
-              const isSelected = cat.id === category;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setCategory(cat.id)}
-                  className={`press-scale flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl transition-all ${
-                    isSelected
-                      ? 'bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-sm'
-                      : 'liquid-glass text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span className="text-base leading-none mb-1">{cat.icon}</span>
-                  <span className="text-[11px] font-semibold truncate max-w-full">
-                    {cat.label}
-                  </span>
-                </button>
-              );
-            })}
-
-            {/* Multi-Selectable Utang Pill */}
-            <button
-              type="button"
-              onClick={() => setIsUtang(!isUtang)}
-              className={`press-scale flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl transition-all ${
-                isUtang
-                  ? 'bg-amber-500 text-white shadow-sm ring-2 ring-amber-400/40'
-                  : 'liquid-glass text-[var(--text-primary)]'
-              }`}
-            >
-              <span className="text-base leading-none mb-1">🤝</span>
-              <span className="text-[11px] font-bold">Utang</span>
-            </button>
-          </div>
-
-          {category === 'Others' && (
-            <div className="mt-3">
-              <input
-                type="text"
-                value={customReason}
-                onChange={(e) => setCustomReason(e.target.value)}
-                placeholder="Enter custom reason..."
-                className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass focus:outline-none"
-              />
+          {/* Destination Collection Picker (Transfer mode) */}
+          {mode === 'transfer' && (
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
+                To Collection
+              </label>
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {collections
+                  .filter((c) => c.id !== selectedCollectionId)
+                  .map((col) => {
+                    const isSelected = col.id === targetCollectionId;
+                    return (
+                      <button
+                        key={col.id}
+                        type="button"
+                        onClick={() => setTargetCollectionId(col.id)}
+                        className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold transition-all ${
+                          isSelected
+                            ? 'bg-sky-500 text-white shadow-md'
+                            : 'liquid-glass-pill text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: col.color }}
+                        />
+                        <span>{col.name}</span>
+                        <span className="opacity-75 tabular-nums">
+                          {formatMoney(col.balance)}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           )}
 
-          {isUtang && (
-            <div className="mt-3 p-3.5 rounded-3xl liquid-glass border border-amber-400/50 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                  🤝 Utang Details
+          {/* Amount Readout */}
+          <div className="liquid-glass-pill py-4 px-5 text-center">
+            <div className="flex items-baseline justify-center gap-1.5">
+              <span className="text-2xl font-bold text-[var(--text-muted)]">₱</span>
+              <span className="text-[40px] leading-none font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]">
+                {displayAmount}
+              </span>
+            </div>
+          </div>
+
+          {/* ADD MODE: Source Picker (Baon, Tito Gani, Custom) */}
+          {mode === 'add' && (
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
+                Source
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {ADD_SOURCES.map((src) => {
+                  const isSelected = addSource === src.id;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => setAddSource(src.id)}
+                      className={`press-scale py-2.5 px-2 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                        isSelected
+                          ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] shadow-md'
+                          : 'liquid-glass-pill text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span>{src.icon}</span>
+                      <span className="truncate">{src.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {addSource === 'Custom' && (
+                <input
+                  type="text"
+                  value={customAddSource}
+                  onChange={(e) => setCustomAddSource(e.target.value)}
+                  placeholder="Enter custom source..."
+                  className="mt-2.5 w-full px-4 py-2.5 rounded-full text-xs font-medium liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                />
+              )}
+            </div>
+          )}
+
+          {/* DEDUCT MODE: Reason + Multi-Selectable Utang */}
+          {mode === 'deduct' && (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  Reason
                 </span>
-                <span className="text-[10px] text-[var(--text-muted)]">
-                  Who owes you?
+                <span className="text-xs font-bold text-[var(--text-primary)]">
+                  {isUtang ? `${deductCategory} + Utang` : deductCategory}
                 </span>
               </div>
 
-              <div className="space-y-2">
-                {utangPersons.map((person, index) => (
-                  <div key={index} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={person.name}
-                      onChange={(e) => {
-                        const next = [...utangPersons];
-                        next[index].name = e.target.value;
-                        setUtangPersons(next);
-                      }}
-                      placeholder="Name"
-                      className="flex-1 min-w-0 px-3.5 py-2 rounded-full text-xs liquid-glass focus:outline-none"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={person.amount}
-                      onChange={(e) => {
-                        const next = [...utangPersons];
-                        next[index].amount = e.target.value;
-                        setUtangPersons(next);
-                      }}
-                      placeholder="Amount"
-                      className="w-28 shrink-0 px-3.5 py-2 rounded-full text-xs font-bold tabular-nums liquid-glass focus:outline-none"
-                    />
-                    {utangPersons.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setUtangPersons(
-                            utangPersons.filter((_, i) => i !== index)
+              <div className="grid grid-cols-5 gap-1.5">
+                {PRIMARY_CATEGORIES.map((cat) => {
+                  const isSelected = deductCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setDeductCategory(cat.id)}
+                      className={`press-scale flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl border transition-all ${
+                        isSelected
+                          ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] border-transparent shadow-md'
+                          : 'liquid-glass-card text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="text-base leading-none mb-1">{cat.icon}</span>
+                      <span className="text-[11px] font-semibold truncate max-w-full">
+                        {cat.label}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  disabled={!hasValidAmount}
+                  onClick={() => {
+                    if (!hasValidAmount) return;
+                    setIsUtang((v) => !v);
+                  }}
+                  className={`flex flex-col items-center justify-center py-2.5 px-1 rounded-2xl border transition-all ${
+                    !hasValidAmount
+                      ? 'liquid-glass-card text-[var(--text-muted)] opacity-40 cursor-not-allowed'
+                      : isUtang
+                      ? 'press-scale bg-amber-500 text-white border-amber-400 shadow-md'
+                      : 'press-scale liquid-glass-card text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="text-base leading-none mb-1">🤝</span>
+                  <span className="text-[11px] font-bold">Utang</span>
+                </button>
+              </div>
+
+              {deductCategory === 'Others' && (
+                <input
+                  type="text"
+                  value={customDeductReason}
+                  onChange={(e) => setCustomDeductReason(e.target.value)}
+                  placeholder="Enter custom reason..."
+                  className="mt-2.5 w-full px-4 py-2.5 rounded-full text-xs font-medium liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                />
+              )}
+
+              {isUtang && hasValidAmount && (
+                <div className="mt-2.5 p-3 rounded-2xl liquid-glass-card border border-amber-400/40 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-amber-500">
+                    <span>🤝 Utang Split</span>
+                    <button
+                      type="button"
+                      disabled={remainingFromTotal <= 0}
+                      onClick={() =>
+                        setUtangPersons((prev) => [...prev, { name: '', amount: '' }])
+                      }
+                      className="px-2.5 py-1 rounded-full bg-amber-500/15 text-[11px] disabled:opacity-40"
+                    >
+                      + Add Person
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--text-muted)] px-1">
+                    <span>
+                      Utang: {formatMoney(totalUtangAllocated)} / {formatMoney(numericAmount)}
+                    </span>
+                    <span>Your share: {formatMoney(remainingFromTotal)}</span>
+                  </div>
+
+                  {utangPersons.map((p, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={p.name}
+                        onChange={(e) =>
+                          setUtangPersons((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, name: e.target.value } : item
+                            )
                           )
                         }
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-xs text-[var(--text-muted)]"
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setUtangPersons([...utangPersons, { name: '', amount: '' }])
-                }
-                className="press-scale w-full py-2 rounded-full text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/15 border border-dashed border-amber-500/40"
-              >
-                + Add more persons
-              </button>
+                        placeholder="Person name"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-full text-xs liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max={numericAmount}
+                        value={p.amount}
+                        onChange={(e) => handleUtangAmountChange(idx, e.target.value)}
+                        placeholder="₱0.00"
+                        className="w-24 px-3 py-2 rounded-full text-xs font-bold tabular-nums liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                      />
+                      {utangPersons.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUtangPersons((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-xs text-[var(--text-muted)] px-1"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {mode === 'add' && (
-        <div>
-          <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2 px-1">
-            Source
-          </label>
+          {/* Keypad */}
           <div className="grid grid-cols-3 gap-2">
-            {ADD_SOURCES.map((src) => {
-              const isSelected = addSource === src.id;
-              return (
-                <button
-                  key={src.id}
-                  type="button"
-                  onClick={() => setAddSource(src.id)}
-                  className={`press-scale py-2.5 px-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                    isSelected
-                      ? 'bg-[#0F172A] dark:bg-[#FAFAFA] text-white dark:text-[#09090B] shadow-sm'
-                      : 'liquid-glass text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span>{src.icon}</span>
-                  <span className="truncate">{src.label}</span>
-                </button>
-              );
-            })}
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0'].map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => pressKey(key)}
+                className="press-scale liquid-glass-pill py-2.5 text-lg font-bold text-[var(--text-primary)]"
+              >
+                {key}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={pressBackspace}
+              aria-label="Backspace"
+              className="press-scale liquid-glass-pill py-2.5 text-base font-bold text-[var(--text-muted)] flex items-center justify-center"
+            >
+              ⌫
+            </button>
           </div>
 
-          {addSource === 'Custom' && (
-            <div className="mt-3">
-              <input
-                type="text"
-                value={customSource}
-                onChange={(e) => setCustomSource(e.target.value)}
-                placeholder="Enter custom source..."
-                className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass focus:outline-none"
-              />
-            </div>
-          )}
+          {/* Notes (Label Outside Box) */}
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+              Notes (Optional)
+            </label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Add a short note..."
+              className="w-full px-4 py-2.5 rounded-full text-xs font-medium liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+            />
+          </div>
+
+          {/* Confirm CTA */}
+          <div className="pt-2">
+            {mode === 'add' && (
+              <button
+                type="button"
+                onClick={handleConfirm}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#10B981] hover:bg-emerald-600 shadow-lg shadow-emerald-500/25"
+              >
+                + Confirm Add
+              </button>
+            )}
+
+            {mode === 'deduct' && (
+              <button
+                type="button"
+                onClick={handleConfirm}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#F43F5E] hover:bg-rose-600 shadow-lg shadow-rose-500/25"
+              >
+                − Confirm Deduct
+              </button>
+            )}
+
+            {mode === 'transfer' && (
+              <button
+                type="button"
+                onClick={handleConfirm}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-sky-500 hover:bg-sky-600 shadow-lg shadow-sky-500/25"
+              >
+                🔁 Confirm Transfer
+              </button>
+            )}
+          </div>
         </div>
-      )}
-
-      {/* Liquid Glass Numeric Keypad */}
-      <div className="grid grid-cols-3 gap-2 my-3.5">
-        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(
-          (key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => (key === '⌫' ? pressBackspace() : pressKey(key))}
-              className="press-scale py-2.5 rounded-full text-lg font-semibold liquid-glass text-[var(--text-primary)]"
-            >
-              {key}
-            </button>
-          )
-        )}
-      </div>
-
-      {/* Notes Label Outside + Input Box */}
-      <div className="mb-4">
-        <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5 px-1">
-          Notes (Optional)
-        </label>
-        <input
-          type="text"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Add a note..."
-          className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass focus:outline-none"
-        />
-      </div>
-
-      {/* Single Primary Confirm Button matching the chosen screen */}
-      {mode === 'deduct' && (
-        <button
-          type="button"
-          onClick={handleConfirm}
-          className="press-scale w-full py-3.5 rounded-full font-bold text-base text-white bg-[#F43F5E] shadow-lg shadow-rose-500/25"
-        >
-          − Confirm Deduct
-        </button>
-      )}
-
-      {mode === 'add' && (
-        <button
-          type="button"
-          onClick={handleConfirm}
-          className="press-scale w-full py-3.5 rounded-full font-bold text-base text-white bg-[#10B981] shadow-lg shadow-emerald-500/25"
-        >
-          + Confirm Add
-        </button>
-      )}
-
-      {mode === 'transfer' && (
-        <button
-          type="button"
-          onClick={handleConfirm}
-          className="press-scale w-full py-3.5 rounded-full font-bold text-base text-white bg-blue-600 shadow-lg shadow-blue-500/25"
-        >
-          ⇄ Confirm Transfer
-        </button>
-      )}
-    </section>
+      </section>
+    </div>
   );
 }
