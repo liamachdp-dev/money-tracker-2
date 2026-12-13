@@ -24,6 +24,36 @@ const DEFAULT_COLLECTIONS = [
   { id: 'col_maya', name: 'Maya', emoji: '💳', color: '#00B259', balance: 0 },
 ];
 
+const AUTH_SESSION_KEY = 'liam_totp_session_v1';
+const TWO_DAYS_MS = 2 * 24 * 60 * 60 * 1000;
+
+function getValidTwoDaySession() {
+  try {
+    const raw = localStorage.getItem(AUTH_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const now = Date.now();
+    if (
+      typeof parsed?.unlockedAt === 'number' &&
+      typeof parsed?.expiresAt === 'number' &&
+      parsed.expiresAt > parsed.unlockedAt &&
+      parsed.expiresAt - parsed.unlockedAt <= TWO_DAYS_MS &&
+      now < parsed.expiresAt
+    ) {
+      return parsed;
+    }
+    localStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {
+    localStorage.removeItem(AUTH_SESSION_KEY);
+  }
+  return null;
+}
+
+function clearTwoDaySession() {
+  localStorage.removeItem(AUTH_SESSION_KEY);
+  sessionStorage.removeItem('liam_totp_unlocked');
+}
+
 function extractLastEmoji(value) {
   const str = String(value || '');
   const segments =
@@ -88,9 +118,10 @@ function hexToHsv(hex) {
 }
 
 export default function App() {
-  const [isUnlocked, setIsUnlocked] = useState(
-    () => sessionStorage.getItem('liam_totp_unlocked') === 'true'
+  const [isUnlocked, setIsUnlocked] = useState(() =>
+    Boolean(navigator.onLine && getValidTwoDaySession())
   );
+  const [authError, setAuthError] = useState('');
   const [isDark, setIsDark] = useState(() => {
     const saved = localStorage.getItem('liam_theme');
     return saved ? saved === 'dark' : true;
@@ -159,7 +190,10 @@ export default function App() {
 
   // Online / offline listeners
   useEffect(() => {
-    const goOnline = () => setIsOnline(true);
+    const goOnline = () => {
+      setIsOnline(true);
+      setAuthError('');
+    };
     const goOffline = () => setIsOnline(false);
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
@@ -168,6 +202,30 @@ export default function App() {
       window.removeEventListener('offline', goOffline);
     };
   }, []);
+
+  // Enforce 2-day session expiry reset & require valid connection on session restore
+  useEffect(() => {
+    if (!isUnlocked) return;
+
+    const checkSessionValidity = () => {
+      const session = getValidTwoDaySession();
+      if (!session) {
+        clearTwoDaySession();
+        setIsUnlocked(false);
+        setAuthError('2-day session expired. Verify again with a valid connection.');
+      }
+    };
+
+    checkSessionValidity();
+    const interval = setInterval(checkSessionValidity, 30000);
+    window.addEventListener('focus', checkSessionValidity);
+    document.addEventListener('visibilitychange', checkSessionValidity);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', checkSessionValidity);
+      document.removeEventListener('visibilitychange', checkSessionValidity);
+    };
+  }, [isUnlocked]);
 
   // Automatically refresh monthly tracker when a new calendar month begins
   useEffect(() => {
@@ -234,6 +292,11 @@ export default function App() {
         );
       } catch (err) {
         console.warn('Auth/Firestore init warning:', err);
+        if (!navigator.onLine) {
+          clearTwoDaySession();
+          setIsUnlocked(false);
+          setAuthError('Valid internet connection required to verify session.');
+        }
         setDataLoaded(true);
       }
     })();
@@ -678,14 +741,46 @@ export default function App() {
 
   if (!isUnlocked) {
     return (
-      <LoginScreen
-        allowedEmail={ALLOWED_EMAIL}
-        secret={AUTHENTICATOR_SECRET}
-        onUnlock={() => {
-          sessionStorage.setItem('liam_totp_unlocked', 'true');
-          setIsUnlocked(true);
-        }}
-      />
+      <div className="relative min-h-[100dvh] w-full">
+        {(!isOnline || authError) && (
+          <div
+            style={{ top: 'max(env(safe-area-inset-top, 0px), 1.25rem)' }}
+            className="fixed left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-sm px-4 py-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 backdrop-blur-md text-center text-xs font-bold text-rose-300 shadow-lg"
+          >
+            {!isOnline
+              ? 'No internet connection. Connect online to verify and start a 2-day session.'
+              : authError}
+          </div>
+        )}
+        <LoginScreen
+          allowedEmail={ALLOWED_EMAIL}
+          secret={AUTHENTICATOR_SECRET}
+          onUnlock={async () => {
+            if (!navigator.onLine) {
+              clearTwoDaySession();
+              setAuthError('Valid internet connection required to log in.');
+              return;
+            }
+            try {
+              await ensureSignedIn();
+              const now = Date.now();
+              localStorage.setItem(
+                AUTH_SESSION_KEY,
+                JSON.stringify({
+                  unlockedAt: now,
+                  expiresAt: now + TWO_DAYS_MS,
+                })
+              );
+              setAuthError('');
+              setIsUnlocked(true);
+              showToast('Unlocked • Valid for 2 days', 'emerald');
+            } catch {
+              clearTwoDaySession();
+              setAuthError('Unable to verify connection. Please check your internet.');
+            }
+          }}
+        />
+      </div>
     );
   }
 
@@ -757,7 +852,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  sessionStorage.removeItem('liam_totp_unlocked');
+                  clearTwoDaySession();
                   setIsUnlocked(false);
                 }}
                 aria-label="Lock App"
