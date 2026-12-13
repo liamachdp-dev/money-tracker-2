@@ -10,6 +10,7 @@ import {
 import {
   SWATCH_COLORS,
   formatMoney,
+  getReferenceMonthBounds,
   getReferenceWeekBounds,
 } from './utils/finance';
 import LoginScreen from './components/LoginScreen';
@@ -18,10 +19,31 @@ import UtangSection from './components/UtangSection';
 import StatisticsSection from './components/StatisticsSection';
 
 const DEFAULT_COLLECTIONS = [
-  { id: 'col_cash', name: 'Cash', color: '#10B981', balance: 0 },
-  { id: 'col_gcash', name: 'GCash', color: '#007DFE', balance: 0 },
-  { id: 'col_maya', name: 'Maya', color: '#00B259', balance: 0 },
+  { id: 'col_cash', name: 'Cash', emoji: '💵', color: '#10B981', balance: 0 },
+  { id: 'col_gcash', name: 'GCash', emoji: '📱', color: '#007DFE', balance: 0 },
+  { id: 'col_maya', name: 'Maya', emoji: '💳', color: '#00B259', balance: 0 },
 ];
+
+function extractLastEmoji(value) {
+  const str = String(value || '');
+  const segments =
+    typeof Intl !== 'undefined' && Intl.Segmenter
+      ? Array.from(new Intl.Segmenter().segment(str), (s) => s.segment)
+      : Array.from(str);
+  const emojis = segments.filter((seg) => /\p{Extended_Pictographic}/u.test(seg));
+  return emojis.length > 0 ? emojis[emojis.length - 1] : '';
+}
+
+export function getCollectionEmoji(col) {
+  if (col?.emoji) return col.emoji;
+  const key = String(col?.name || '').toLowerCase();
+  if (key.includes('cash')) return '💵';
+  if (key.includes('gcash')) return '📱';
+  if (key.includes('maya')) return '💳';
+  if (key.includes('bank') || key.includes('bpi') || key.includes('bdo')) return '🏦';
+  if (key.includes('save') || key.includes('savings')) return '🐷';
+  return '👛';
+}
 
 export function getCategoryEmoji(category = '', type = 'deduct') {
   if (type === 'transfer') return '🔁';
@@ -84,6 +106,10 @@ export default function App() {
   const [weekOffset, setWeekOffset] = useState(0);
   const [showAllTx, setShowAllTx] = useState(false);
   const [fabMenuOpen, setFabMenuOpen] = useState(false);
+  const [currentMonthKey, setCurrentMonthKey] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${now.getMonth()}`;
+  });
   const [entryModal, setEntryModal] = useState({
     isOpen: false,
     mode: 'deduct',
@@ -93,14 +119,25 @@ export default function App() {
   // Modals
   const [newColModalOpen, setNewColModalOpen] = useState(false);
   const [newColName, setNewColName] = useState('');
+  const [newColEmoji, setNewColEmoji] = useState('💵');
   const [newColBalance, setNewColBalance] = useState('');
   const [newColColor, setNewColColor] = useState(SWATCH_COLORS[3]);
   const [hsvColor, setHsvColor] = useState(() => hexToHsv(SWATCH_COLORS[3]));
   const [showCustomSpectrum, setShowCustomSpectrum] = useState(false);
 
+  const [activeCollectionMenuId, setActiveCollectionMenuId] = useState(null);
+  const [draggedColId, setDraggedColId] = useState(null);
+  const [dragOverColId, setDragOverColId] = useState(null);
+  const [editingCol, setEditingCol] = useState(null);
+  const [editColName, setEditColName] = useState('');
+  const [editColEmoji, setEditColEmoji] = useState('💵');
+  const [editColColor, setEditColColor] = useState(SWATCH_COLORS[3]);
+  const [editHsvColor, setEditHsvColor] = useState(() => hexToHsv(SWATCH_COLORS[3]));
+  const [showEditCustomSpectrum, setShowEditCustomSpectrum] = useState(false);
+
   const satBoxRef = useRef(null);
   const hueBarRef = useRef(null);
-  const [draggingPicker, setDraggingPicker] = useState(null); // 'sat' | 'hue' | null
+  const [draggingPicker, setDraggingPicker] = useState(null); // 'sat' | 'hue' | 'edit-sat' | 'edit-hue' | null
 
   const [selectedTx, setSelectedTx] = useState(null);
   const [resolvingUtang, setResolvingUtang] = useState(null);
@@ -129,6 +166,24 @@ export default function App() {
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Automatically refresh monthly tracker when a new calendar month begins
+  useEffect(() => {
+    const syncCalendarMonth = () => {
+      const now = new Date();
+      const nextKey = `${now.getFullYear()}-${now.getMonth()}`;
+      setCurrentMonthKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+
+    const interval = setInterval(syncCalendarMonth, 30000);
+    window.addEventListener('focus', syncCalendarMonth);
+    document.addEventListener('visibilitychange', syncCalendarMonth);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', syncCalendarMonth);
+      document.removeEventListener('visibilitychange', syncCalendarMonth);
     };
   }, []);
 
@@ -209,6 +264,19 @@ export default function App() {
       collections.reduce((sum, col) => sum + (Number(col.balance) || 0), 0),
     [collections]
   );
+
+  // Current month net cashflow (adds minus deducts in the current calendar month)
+  const monthlyNet = useMemo(() => {
+    const { start, end } = getReferenceMonthBounds(0);
+    const netCents = transactions.reduce((sum, tx) => {
+      if (tx.type !== 'add' && tx.type !== 'deduct') return sum;
+      const d = new Date(tx.date);
+      if (d < start || d > end) return sum;
+      const cents = Math.round((Number(tx.amount) || 0) * 100);
+      return tx.type === 'add' ? sum + cents : sum - cents;
+    }, 0);
+    return netCents / 100;
+  }, [transactions, currentMonthKey]);
 
   // Greeting based on current hour
   const greetingData = useMemo(() => {
@@ -469,11 +537,13 @@ export default function App() {
       return;
     }
     const initBal = parseFloat(newColBalance) || 0;
+    const chosenEmoji = newColEmoji.trim() || '👛';
     const nextCols = [
       ...collections,
       {
         id: `col_${Date.now()}`,
         name: trimmed,
+        emoji: chosenEmoji,
         color: /^#[0-9A-Fa-f]{6}$/.test(newColColor) ? newColColor : SWATCH_COLORS[3],
         balance: Number(initBal.toFixed(2)),
       },
@@ -481,6 +551,7 @@ export default function App() {
     setCollections(nextCols);
     setNewColModalOpen(false);
     setNewColName('');
+    setNewColEmoji('💵');
     setNewColBalance('');
     setNewColColor(SWATCH_COLORS[3]);
     setHsvColor(hexToHsv(SWATCH_COLORS[3]));
@@ -489,28 +560,92 @@ export default function App() {
     showToast(`Created "${trimmed}"`, 'emerald');
   };
 
-  const updateSatValFromEvent = (clientX, clientY) => {
+  const openEditCollectionModal = (col) => {
+    const startColor = /^#[0-9A-Fa-f]{6}$/.test(col.color) ? col.color : SWATCH_COLORS[3];
+    setEditingCol(col);
+    setEditColName(col.name || '');
+    setEditColEmoji(getCollectionEmoji(col));
+    setEditColColor(startColor);
+    setEditHsvColor(hexToHsv(startColor));
+    setShowEditCustomSpectrum(false);
+    setActiveCollectionMenuId(null);
+  };
+
+  const reorderCollections = (sourceId, targetId) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const fromIdx = collections.findIndex((c) => c.id === sourceId);
+    const toIdx = collections.findIndex((c) => c.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const nextCols = [...collections];
+    const [moved] = nextCols.splice(fromIdx, 1);
+    nextCols.splice(toIdx, 0, moved);
+    setCollections(nextCols);
+    persistData(nextCols, transactions, utangs);
+  };
+
+  const handleSaveEditCollection = () => {
+    if (!editingCol) return;
+    const trimmed = editColName.trim();
+    if (!trimmed) {
+      showToast('Enter a collection name', 'rose');
+      return;
+    }
+    const chosenEmoji = editColEmoji.trim() || '👛';
+    const nextCols = collections.map((c) =>
+      c.id === editingCol.id
+        ? {
+            ...c,
+            name: trimmed,
+            emoji: chosenEmoji,
+            color: /^#[0-9A-Fa-f]{6}$/.test(editColColor) ? editColColor : SWATCH_COLORS[3],
+          }
+        : c
+    );
+    setCollections(nextCols);
+    setEditingCol(null);
+    persistData(nextCols, transactions, utangs);
+    showToast(`Updated "${trimmed}"`, 'emerald');
+  };
+
+  const updateSatValFromEvent = (clientX, clientY, isEdit = false) => {
     if (!satBoxRef.current) return;
     const rect = satBoxRef.current.getBoundingClientRect();
     const s = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
     const v = Math.min(1, Math.max(0, 1 - (clientY - rect.top) / rect.height));
-    setHsvColor((prev) => {
-      const next = { ...prev, s, v };
-      setNewColColor(hsvToHex(next.h, next.s, next.v));
-      return next;
-    });
+    if (isEdit) {
+      setEditHsvColor((prev) => {
+        const next = { ...prev, s, v };
+        setEditColColor(hsvToHex(next.h, next.s, next.v));
+        return next;
+      });
+    } else {
+      setHsvColor((prev) => {
+        const next = { ...prev, s, v };
+        setNewColColor(hsvToHex(next.h, next.s, next.v));
+        return next;
+      });
+    }
   };
 
-  const updateHueFromEvent = (clientX) => {
+  const updateHueFromEvent = (clientX, isEdit = false) => {
     if (!hueBarRef.current) return;
     const rect = hueBarRef.current.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
     const h = ratio * 360;
-    setHsvColor((prev) => {
-      const next = { ...prev, h };
-      setNewColColor(hsvToHex(next.h, next.s, next.v));
-      return next;
-    });
+    if (isEdit) {
+      setEditHsvColor((prev) => {
+        const next = { ...prev, h };
+        setEditColColor(hsvToHex(next.h, next.s, next.v));
+        return next;
+      });
+    } else {
+      setHsvColor((prev) => {
+        const next = { ...prev, h };
+        setNewColColor(hsvToHex(next.h, next.s, next.v));
+        return next;
+      });
+    }
   };
 
   useEffect(() => {
@@ -518,9 +653,13 @@ export default function App() {
     const handleMove = (e) => {
       const pt = e.touches ? e.touches[0] : e;
       if (draggingPicker === 'sat') {
-        updateSatValFromEvent(pt.clientX, pt.clientY);
+        updateSatValFromEvent(pt.clientX, pt.clientY, false);
       } else if (draggingPicker === 'hue') {
-        updateHueFromEvent(pt.clientX);
+        updateHueFromEvent(pt.clientX, false);
+      } else if (draggingPicker === 'edit-sat') {
+        updateSatValFromEvent(pt.clientX, pt.clientY, true);
+      } else if (draggingPicker === 'edit-hue') {
+        updateHueFromEvent(pt.clientX, true);
       }
     };
     const handleUp = () => setDraggingPicker(null);
@@ -589,7 +728,7 @@ export default function App() {
                 className="liquid-glass-pill w-10 h-10 flex items-center justify-center"
               >
                 <span
-                  className={`w-2.5 h-2.5 rounded-full ${
+                  className={`w-2.5 h-2.5 rounded-full transition-colors ${
                     isOnline
                       ? 'bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.75)]'
                       : 'bg-[#F43F5E] shadow-[0_0_8px_rgba(244,63,94,0.75)]'
@@ -620,21 +759,42 @@ export default function App() {
             </div>
           </header>
 
-          {/* Net Worth Hero */}
+          {/* Hero: Total Net Worth + Monthly Cashflow Tracker */}
           <section className="py-2 text-center">
             <div
-              className={`text-[42px] leading-tight font-extrabold tracking-tight tabular-nums ${
+              className={`text-[44px] leading-tight font-extrabold tracking-tight tabular-nums ${
                 netWorth < 0 ? 'text-[#F43F5E]' : 'text-[var(--text-primary)]'
               }`}
             >
               {formatMoney(netWorth)}
             </div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[var(--text-muted)] mt-1.5">
+            <p className="text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)] mt-1.5">
               Total Net Worth
             </p>
+
+            {/* Monthly Expenditure / Gain Indicator (Auto-resets every new month) */}
+            <div className="mt-3 flex justify-center">
+              <div
+                className={`liquid-glass-pill px-3.5 py-1.5 inline-flex items-center gap-1.5 text-xs font-extrabold tabular-nums ${
+                  monthlyNet < 0
+                    ? 'text-[#F43F5E]'
+                    : monthlyNet > 0
+                    ? 'text-[#10B981]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                <span className="text-[11px] leading-none">
+                  {monthlyNet < 0 ? '▼' : monthlyNet > 0 ? '▲' : '•'}
+                </span>
+                <span>{formatMoney(Math.abs(monthlyNet))}</span>
+                <span className="text-[10px] font-semibold opacity-75 ml-0.5">
+                  This Month
+                </span>
+              </div>
+            </div>
           </section>
 
-          {/* Collections 2x2 Grid + Show More Pill */}
+          {/* Collections Grid */}
           <section>
             <div className="flex items-center justify-between mb-3">
               <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
@@ -646,45 +806,193 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              {visibleCollections.map((col) => (
-                <button
-                  key={col.id}
-                  type="button"
-                  onClick={() =>
-                    setEntryModal({
-                      isOpen: true,
-                      mode: 'deduct',
-                      collectionId: col.id,
-                    })
-                  }
-                  className="press-scale liquid-glass-pill px-5 py-4 text-left flex flex-col justify-between min-h-[82px]"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: col.color }}
-                    />
-                    <span className="text-xs font-bold text-[var(--text-primary)] truncate">
-                      {col.name}
-                    </span>
-                  </div>
+              {visibleCollections.map((col) => {
+                const isMenuOpen = activeCollectionMenuId === col.id;
+                const isDragging = draggedColId === col.id;
+                const isDragTarget =
+                  dragOverColId === col.id && draggedColId && draggedColId !== col.id;
+                return (
                   <div
-                    className={`text-base font-extrabold tabular-nums mt-1.5 truncate ${
-                      Number(col.balance) < 0
-                        ? 'text-[#F43F5E]'
-                        : 'text-[var(--text-primary)]'
+                    key={col.id}
+                    data-col-id={col.id}
+                    draggable={!isMenuOpen}
+                    onDragStart={(e) => {
+                      setDraggedColId(col.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', col.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (draggedColId && draggedColId !== col.id) {
+                        setDragOverColId(col.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverColId === col.id) setDragOverColId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourceId = draggedColId || e.dataTransfer.getData('text/plain');
+                      reorderCollections(sourceId, col.id);
+                      setDraggedColId(null);
+                      setDragOverColId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedColId(null);
+                      setDragOverColId(null);
+                    }}
+                    onTouchStart={() => {
+                      if (!isMenuOpen) setDraggedColId(col.id);
+                    }}
+                    onTouchMove={(e) => {
+                      if (!draggedColId) return;
+                      const pt = e.touches[0];
+                      const el = document.elementFromPoint(pt.clientX, pt.clientY);
+                      const targetPill = el?.closest('[data-col-id]');
+                      const targetId = targetPill?.getAttribute('data-col-id');
+                      if (targetId && targetId !== draggedColId) {
+                        setDragOverColId(targetId);
+                      } else {
+                        setDragOverColId(null);
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      if (draggedColId && dragOverColId && draggedColId !== dragOverColId) {
+                        reorderCollections(draggedColId, dragOverColId);
+                      }
+                      setDraggedColId(null);
+                      setDragOverColId(null);
+                    }}
+                    onClick={() => {
+                      if (!isMenuOpen) setActiveCollectionMenuId(col.id);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setActiveCollectionMenuId((prev) =>
+                          prev === col.id ? null : col.id
+                        );
+                      }
+                    }}
+                    className={`liquid-glass-pill w-full px-3 py-3 text-left flex items-center gap-2.5 min-h-[68px] cursor-grab active:cursor-grabbing select-none transition-all ${
+                      isDragging
+                        ? 'opacity-55 scale-95'
+                        : isDragTarget
+                        ? 'ring-2 ring-emerald-400 scale-[1.02]'
+                        : isMenuOpen
+                        ? 'ring-2 ring-white/35'
+                        : 'press-scale'
                     }`}
                   >
-                    {formatMoney(col.balance)}
+                    {/* Left Emoji Circle (tapping again closes actions) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveCollectionMenuId((prev) =>
+                          prev === col.id ? null : col.id
+                        );
+                      }}
+                      aria-label={col.name}
+                      className="press-scale w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/10 dark:bg-white/5 border-2 flex items-center justify-center text-base shrink-0"
+                      style={{ borderColor: col.color }}
+                    >
+                      {getCollectionEmoji(col)}
+                    </button>
+
+                    {/* Right Side: Either 4 Circular Action Buttons OR Name + Balance */}
+                    {isMenuOpen ? (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-1 animate-slide-up"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEditCollectionModal(col)}
+                          aria-label={`Edit ${col.name}`}
+                          className="press-scale w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 flex items-center justify-center text-[11px] shrink-0"
+                        >
+                          ✏️
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCollectionMenuId(null);
+                            setEntryModal({
+                              isOpen: true,
+                              mode: 'add',
+                              collectionId: col.id,
+                            });
+                          }}
+                          aria-label={`Add to ${col.name}`}
+                          className="press-scale w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#10B981]/20 border border-[#10B981]/50 text-[#10B981] flex items-center justify-center text-xs font-extrabold shrink-0"
+                        >
+                          ＋
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCollectionMenuId(null);
+                            setEntryModal({
+                              isOpen: true,
+                              mode: 'deduct',
+                              collectionId: col.id,
+                            });
+                          }}
+                          aria-label={`Deduct from ${col.name}`}
+                          className="press-scale w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#F43F5E]/20 border border-[#F43F5E]/50 text-[#F43F5E] flex items-center justify-center text-xs font-extrabold shrink-0"
+                        >
+                          −
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCollectionMenuId(null);
+                            setEntryModal({
+                              isOpen: true,
+                              mode: 'transfer',
+                              collectionId: col.id,
+                            });
+                          }}
+                          aria-label={`Transfer from ${col.name}`}
+                          className="press-scale w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-300 flex items-center justify-center text-[11px] shrink-0"
+                        >
+                          🔁
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                          {col.name}
+                        </div>
+                        <div
+                          className={`text-sm font-extrabold tabular-nums mt-0.5 truncate ${
+                            Number(col.balance) < 0
+                              ? 'text-[#F43F5E]'
+                              : 'text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {formatMoney(col.balance)}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </button>
-              ))}
+                );
+              })}
 
               {/* "+ Add More" Pill Tile */}
               <button
                 type="button"
-                onClick={() => setNewColModalOpen(true)}
-                className="press-scale liquid-glass-pill px-5 py-4 flex flex-col items-center justify-center gap-1 min-h-[82px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                onClick={() => {
+                  setActiveCollectionMenuId(null);
+                  setNewColModalOpen(true);
+                }}
+                className="press-scale liquid-glass-pill px-3.5 py-3 flex items-center justify-center gap-2 min-h-[68px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 <span className="text-lg font-bold leading-none">+</span>
                 <span className="text-xs font-bold">Add More</span>
@@ -826,7 +1134,11 @@ export default function App() {
           />
 
           {/* Statistics Section */}
-          <StatisticsSection transactions={transactions} />
+          <StatisticsSection
+            transactions={transactions}
+            utangs={utangs}
+            currentNetWorth={netWorth}
+          />
         </main>
 
         {/* Floating Bottom "+" Button + Popup Menu */}
@@ -922,10 +1234,12 @@ export default function App() {
             <div className="w-full liquid-glass-card rounded-b-none p-6 animate-slide-up space-y-4 max-h-[90dvh] overflow-y-auto no-scrollbar">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <span
-                    className="w-3.5 h-3.5 rounded-full border border-white/40 shadow-xs"
-                    style={{ backgroundColor: newColColor }}
-                  />
+                  <div
+                    className="w-8 h-8 rounded-full bg-white/10 dark:bg-white/5 border-2 flex items-center justify-center text-sm shrink-0"
+                    style={{ borderColor: newColColor }}
+                  >
+                    {newColEmoji.trim() || '👛'}
+                  </div>
                   <h3 className="text-base font-extrabold">New Collection</h3>
                 </div>
                 <button
@@ -937,17 +1251,43 @@ export default function App() {
                 </button>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5">
-                  Collection Name
-                </label>
-                <input
-                  type="text"
-                  value={newColName}
-                  onChange={(e) => setNewColName(e.target.value)}
-                  placeholder="e.g., BPI Savings, GoTyme"
-                  className="w-full px-4 py-2.5 rounded-full text-sm liquid-glass-pill focus:outline-none"
-                />
+              <div className="flex items-start gap-2.5">
+                <div className="flex-1 min-w-0">
+                  <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5">
+                    Collection Name
+                  </label>
+                  <input
+                    type="text"
+                    value={newColName}
+                    onChange={(e) => setNewColName(e.target.value)}
+                    placeholder="e.g., BPI Savings, GoTyme"
+                    className="w-full h-11 px-4 rounded-full text-sm liquid-glass-pill focus:outline-none"
+                  />
+                </div>
+
+                <div className="w-[74px] shrink-0">
+                  <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5 text-center">
+                    Emoji
+                  </label>
+                  <input
+                    type="text"
+                    value={newColEmoji}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw.trim()) {
+                        setNewColEmoji('');
+                        return;
+                      }
+                      const onlyEmoji = extractLastEmoji(raw);
+                      if (onlyEmoji) {
+                        setNewColEmoji(onlyEmoji);
+                      }
+                    }}
+                    placeholder="👛"
+                    aria-label="Collection Emoji"
+                    className="w-full h-11 px-2 rounded-full text-center text-xl liquid-glass-pill focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -1080,6 +1420,185 @@ export default function App() {
                 className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm bg-[#10B981] text-white"
               >
                 Create Collection
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Edit Collection Modal */}
+        {editingCol && (
+          <div className="absolute inset-0 z-40 bg-black/60 backdrop-blur-xs flex items-end justify-center">
+            <div className="w-full liquid-glass-card rounded-b-none p-6 animate-slide-up space-y-4 max-h-[90dvh] overflow-y-auto no-scrollbar">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-8 h-8 rounded-full bg-white/10 dark:bg-white/5 border-2 flex items-center justify-center text-sm shrink-0"
+                    style={{ borderColor: editColColor }}
+                  >
+                    {editColEmoji.trim() || '👛'}
+                  </div>
+                  <h3 className="text-base font-extrabold">Edit Collection</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingCol(null)}
+                  className="text-sm text-[var(--text-muted)]"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <div className="flex-1 min-w-0">
+                  <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5">
+                    Collection Name
+                  </label>
+                  <input
+                    type="text"
+                    value={editColName}
+                    onChange={(e) => setEditColName(e.target.value)}
+                    placeholder="Collection name"
+                    className="w-full h-11 px-4 rounded-full text-sm liquid-glass-pill focus:outline-none"
+                  />
+                </div>
+
+                <div className="w-[74px] shrink-0">
+                  <label className="block text-xs font-bold text-[var(--text-muted)] mb-1.5 text-center">
+                    Emoji
+                  </label>
+                  <input
+                    type="text"
+                    value={editColEmoji}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw.trim()) {
+                        setEditColEmoji('');
+                        return;
+                      }
+                      const onlyEmoji = extractLastEmoji(raw);
+                      if (onlyEmoji) {
+                        setEditColEmoji(onlyEmoji);
+                      }
+                    }}
+                    placeholder="👛"
+                    aria-label="Edit Collection Emoji"
+                    className="w-full h-11 px-2 rounded-full text-center text-xl liquid-glass-pill focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-[var(--text-muted)]">
+                    Color Dot
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditCustomSpectrum((v) => !v)}
+                    className="text-[11px] font-bold text-emerald-400 hover:underline"
+                  >
+                    {showEditCustomSpectrum ? 'Hide Custom Spectrum' : 'Custom Spectrum'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  {SWATCH_COLORS.map((hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => {
+                        setEditColColor(hex);
+                        setEditHsvColor(hexToHsv(hex));
+                      }}
+                      className={`w-7 h-7 rounded-full transition-transform shrink-0 ${
+                        editColColor.toUpperCase() === hex
+                          ? 'scale-115 ring-2 ring-white'
+                          : 'opacity-85'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowEditCustomSpectrum((v) => !v)}
+                    aria-label="Open Custom Color Picker"
+                    className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-extrabold text-white shadow-xs transition-transform ${
+                      showEditCustomSpectrum ? 'scale-115 ring-2 ring-white' : ''
+                    }`}
+                    style={{
+                      background:
+                        'conic-gradient(#EF4444, #F97316, #EAB308, #10B981, #3B82F6, #6366F1, #8B5CF6, #EF4444)',
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+
+                {showEditCustomSpectrum && (
+                  <div className="p-3 rounded-2xl liquid-glass-card border border-white/15 space-y-3">
+                    <div
+                      ref={satBoxRef}
+                      onMouseDown={(e) => {
+                        setDraggingPicker('edit-sat');
+                        updateSatValFromEvent(e.clientX, e.clientY, true);
+                      }}
+                      onTouchStart={(e) => {
+                        const pt = e.touches[0];
+                        setDraggingPicker('edit-sat');
+                        updateSatValFromEvent(pt.clientX, pt.clientY, true);
+                      }}
+                      className="relative w-full h-32 rounded-xl overflow-hidden cursor-crosshair select-none touch-none"
+                      style={{
+                        backgroundColor: `hsl(${editHsvColor.h}, 100%, 50%)`,
+                        backgroundImage:
+                          'linear-gradient(to top, #000000, transparent), linear-gradient(to right, #FFFFFF, transparent)',
+                      }}
+                    >
+                      <div
+                        className="pointer-events-none absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_0_4px_rgba(0,0,0,0.8)]"
+                        style={{
+                          left: `${editHsvColor.s * 100}%`,
+                          top: `${(1 - editHsvColor.v) * 100}%`,
+                          backgroundColor: editColColor,
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      ref={hueBarRef}
+                      onMouseDown={(e) => {
+                        setDraggingPicker('edit-hue');
+                        updateHueFromEvent(e.clientX, true);
+                      }}
+                      onTouchStart={(e) => {
+                        const pt = e.touches[0];
+                        setDraggingPicker('edit-hue');
+                        updateHueFromEvent(pt.clientX, true);
+                      }}
+                      className="relative w-full h-3.5 rounded-full cursor-pointer select-none touch-none"
+                      style={{
+                        background:
+                          'linear-gradient(to right, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)',
+                      }}
+                    >
+                      <div
+                        className="pointer-events-none absolute top-1/2 w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-slate-900 shadow-md"
+                        style={{
+                          left: `${(editHsvColor.h / 360) * 100}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveEditCollection}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm bg-[#10B981] text-white"
+              >
+                Save Changes
               </button>
             </div>
           </div>

@@ -538,12 +538,12 @@ export default function EntryModal({
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
               Notes (Optional)
             </label>
-            <input
-              type="text"
+            <textarea
+              rows={3}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Add a short note..."
-              className="w-full px-4 py-2.5 rounded-full text-xs font-medium liquid-glass-pill text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+              placeholder="Add a note..."
+              className="w-full min-h-[88px] px-4 py-3 rounded-3xl text-sm font-medium leading-relaxed liquid-glass-card text-[var(--text-primary)] placeholder-[var(--text-muted)] resize-none focus:outline-none"
             />
           </div>
 
