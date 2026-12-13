@@ -696,7 +696,10 @@ export default function App() {
 
         {/* Toast Notification */}
         {toast && (
-          <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-50">
+          <div
+            style={{ top: 'calc(env(safe-area-inset-top, 0px) + 4.5rem)' }}
+            className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-50"
+          >
             <div className="liquid-glass-pill px-4 py-2 text-xs font-bold flex items-center gap-2 shadow-xl">
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -709,7 +712,13 @@ export default function App() {
         )}
 
         {/* Main Scrollable Dashboard */}
-        <main className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-5 pt-6 pb-36 flex flex-col gap-8">
+        <main
+          style={{
+            paddingTop: 'calc(env(safe-area-inset-top, 0px) + 1.5rem)',
+            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 9rem)',
+          }}
+          className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-5 flex flex-col gap-8"
+        >
           {/* Top Bar (Uniform h-10 Pills) */}
           <header className="flex items-center justify-between gap-2.5">
             <div className="liquid-glass-pill h-10 px-4 flex items-center gap-2.5 min-w-0">
@@ -864,7 +873,9 @@ export default function App() {
                       setDragOverColId(null);
                     }}
                     onClick={() => {
-                      if (!isMenuOpen) setActiveCollectionMenuId(col.id);
+                      setActiveCollectionMenuId((prev) =>
+                        prev === col.id ? null : col.id
+                      );
                     }}
                     role="button"
                     tabIndex={0}
@@ -904,13 +915,13 @@ export default function App() {
 
                     {/* Right Side: Either 4 Circular Action Buttons OR Name + Balance */}
                     {isMenuOpen ? (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="flex-1 min-w-0 flex items-center justify-between gap-1 animate-slide-up"
-                      >
+                      <div className="flex-1 min-w-0 flex items-center justify-between gap-1 animate-slide-up">
                         <button
                           type="button"
-                          onClick={() => openEditCollectionModal(col)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditCollectionModal(col);
+                          }}
                           aria-label={`Edit ${col.name}`}
                           className="press-scale w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-300 flex items-center justify-center text-[11px] shrink-0"
                         >
@@ -919,7 +930,8 @@ export default function App() {
 
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setActiveCollectionMenuId(null);
                             setEntryModal({
                               isOpen: true,
@@ -935,7 +947,8 @@ export default function App() {
 
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setActiveCollectionMenuId(null);
                             setEntryModal({
                               isOpen: true,
@@ -951,7 +964,8 @@ export default function App() {
 
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setActiveCollectionMenuId(null);
                             setEntryModal({
                               isOpen: true,
@@ -1145,11 +1159,12 @@ export default function App() {
         {fabMenuOpen && (
           <div
             onClick={() => setFabMenuOpen(false)}
-            className="absolute inset-0 z-20 bg-black/45 backdrop-blur-xs flex flex-col items-center justify-end pb-28 px-6 animate-slide-up"
+            style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 7rem)' }}
+            className="absolute inset-0 z-20 bg-black/45 backdrop-blur-xs flex flex-col items-center justify-end px-6 animate-slide-up"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="flex flex-col gap-2.5 w-full max-w-[230px]"
+              className="flex flex-col gap-2.5 w-56"
             >
               <button
                 type="button"
@@ -1161,10 +1176,10 @@ export default function App() {
                     collectionId: collections[0]?.id || 'col_cash',
                   });
                 }}
-                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-[#10B981]"
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 font-extrabold text-sm text-[#10B981]"
               >
-                <span>＋</span>
-                <span>Add Funds</span>
+                <span className="text-lg leading-none">+</span>
+                <span>Add</span>
               </button>
 
               <button
@@ -1177,10 +1192,10 @@ export default function App() {
                     collectionId: collections[0]?.id || 'col_cash',
                   });
                 }}
-                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-[#F43F5E]"
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 font-extrabold text-sm text-[#F43F5E]"
               >
-                <span>−</span>
-                <span>Deduct Funds</span>
+                <span className="text-lg leading-none">−</span>
+                <span>Deduct</span>
               </button>
 
               <button
@@ -1193,16 +1208,19 @@ export default function App() {
                     collectionId: collections[0]?.id || 'col_cash',
                   });
                 }}
-                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 text-sm font-extrabold text-sky-400"
+                className="press-scale liquid-glass-pill py-3.5 px-5 flex items-center justify-center gap-2.5 font-extrabold text-sm text-sky-400"
               >
-                <span>🔁</span>
+                <span className="text-base leading-none">🔁</span>
                 <span>Transfer</span>
               </button>
             </div>
           </div>
         )}
 
-        <div className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pb-5 pt-6 flex justify-center bg-gradient-to-t from-[var(--bg-page)] via-[var(--bg-page)]/85 to-transparent">
+        <div
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.25rem)' }}
+          className="pointer-events-none absolute bottom-0 inset-x-0 z-20 pt-6 flex justify-center bg-gradient-to-t from-[var(--bg-page)] via-[var(--bg-page)]/85 to-transparent"
+        >
           <div className="pointer-events-auto liquid-glass-pill p-1.5">
             <button
               type="button"
