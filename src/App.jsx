@@ -697,7 +697,7 @@ export default function App() {
         {/* Toast Notification */}
         {toast && (
           <div
-            style={{ top: 'calc(env(safe-area-inset-top, 0px) + 4.5rem)' }}
+            style={{ top: 'calc(max(env(safe-area-inset-top, 0px), 3.25rem) + 4rem)' }}
             className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-50"
           >
             <div className="liquid-glass-pill px-4 py-2 text-xs font-bold flex items-center gap-2 shadow-xl">
@@ -714,7 +714,7 @@ export default function App() {
         {/* Main Scrollable Dashboard */}
         <main
           style={{
-            paddingTop: 'calc(env(safe-area-inset-top, 0px) + 1.5rem)',
+            paddingTop: 'calc(max(env(safe-area-inset-top, 0px), 3.25rem) + 0.75rem)',
             paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 9rem)',
           }}
           className="relative z-10 flex-1 overflow-y-auto no-scrollbar px-5 flex flex-col gap-8"
