@@ -22,3 +22,20 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Secrets & Firebase Keys (NEVER commit this!)
+liam-money-tracker/src/firebase.js
+.env
+.env.*
+
+# macOS & Editor Files
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+src/firebase.js
