@@ -30,7 +30,6 @@ dist-ssr/
 *.local
 
 # Secrets & Firebase Keys (NEVER commit this!)
-liam-money-tracker/src/firebase.js
 .env
 .env.*
 
