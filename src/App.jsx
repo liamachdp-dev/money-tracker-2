@@ -133,7 +133,6 @@ export default function App() {
   const [dataLoaded, setDataLoaded] = useState(false);
 
   // UI states
-  const [showAllCollections, setShowAllCollections] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
   const [showAllTx, setShowAllTx] = useState(false);
   const [fabMenuOpen, setFabMenuOpen] = useState(false);
@@ -348,11 +347,6 @@ export default function App() {
     if (hr < 18) return { emoji: '🌤️', text: 'Good Afternoon, Liam' };
     return { emoji: '🌙', text: 'Good Evening, Liam' };
   }, []);
-
-  // Collections 2x2 logic: show first 3 + "Add More" tile when collapsed
-  const visibleCollections = showAllCollections
-    ? collections
-    : collections.slice(0, 3);
 
   // Filtered weekly transactions
   const weekBounds = useMemo(
@@ -910,7 +904,7 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              {visibleCollections.map((col) => {
+              {collections.map((col) => {
                 const isMenuOpen = activeCollectionMenuId === col.id;
                 const isDragging = draggedColId === col.id;
                 const isDragTarget =
@@ -1107,18 +1101,6 @@ export default function App() {
                 <span className="text-xs font-bold">Add More</span>
               </button>
             </div>
-
-            {collections.length > 3 && (
-              <div className="mt-3.5 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setShowAllCollections((v) => !v)}
-                  className="press-scale liquid-glass-pill px-5 py-2 text-xs font-bold text-[var(--text-primary)]"
-                >
-                  {showAllCollections ? 'Show Less' : 'Show More'}
-                </button>
-              </div>
-            )}
           </section>
 
           {/* Recent Transactions */}
