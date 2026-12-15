@@ -3,27 +3,23 @@
 @tailwind utilities;
 
 :root {
---bg-page: #F4F7FB;
---bg-page-transparent: rgba(244, 247, 251, 0);
---glass-bg: rgba(255, 255, 255, 0.72);
---glass-bg-strong: rgba(255, 255, 255, 0.88);
---glass-border: rgba(255, 255, 255, 0.85);
---glass-outer-border: rgba(15, 23, 42, 0.08);
---glass-shadow: 0 8px 32px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+--bg-page: #F4F6FA;
+--bg-page-transparent: rgba(244, 246, 250, 0);
 --text-primary: #0F172A;
 --text-muted: #64748B;
+--glass-bg: rgba(255, 255, 255, 0.72);
+--glass-border: rgba(255, 255, 255, 0.85);
+--glass-shadow: 0 8px 32px rgba(15, 23, 42, 0.06), inset 0 1px 1px rgba(255, 255, 255, 0.9);
 }
 
 html.dark {
 --bg-page: #07090E;
 --bg-page-transparent: rgba(7, 9, 14, 0);
---glass-bg: rgba(22, 26, 35, 0.62);
---glass-bg-strong: rgba(24, 28, 38, 0.84);
+--text-primary: #F8FAFC;
+--text-muted: #94A3B8;
+--glass-bg: rgba(24, 28, 38, 0.58);
 --glass-border: rgba(255, 255, 255, 0.12);
---glass-outer-border: rgba(255, 255, 255, 0.08);
---glass-shadow: 0 10px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
---text-primary: #FAFAFA;
---text-muted: #A1A1AA;
+--glass-shadow: 0 10px 36px rgba(0, 0, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.14);
 }
 
 {
@@ -32,15 +28,15 @@ box-sizing: border-box;
 }
 
 body {
-font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 margin: 0;
 padding: 0;
+font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
 background-color: var(--bg-page);
 color: var(--text-primary);
 overscroll-behavior-y: none;
 }
 
-/* Ambient Color Blotches behind the Liquid Glass UI */
+/* Ambient multi-tone gradient canvas */
 .ambient-canvas {
 position: relative;
 background-color: var(--bg-page);
@@ -48,61 +44,60 @@ overflow: hidden;
 }
 
 .ambient-canvas::before {
-content: '';
+content: "";
 position: absolute;
-top: -90px;
-left: -80px;
-width: 340px;
-height: 340px;
+top: -12%;
+left: -18%;
+width: 75%;
+height: 48%;
 border-radius: 9999px;
-background: radial-gradient(circle, rgba(16, 185, 129, 0.34) 0%, rgba(6, 182, 212, 0.14) 48%, transparent 72%);
-filter: blur(42px);
+background: radial-gradient(circle, rgba(16, 185, 129, 0.24) 0%, rgba(16, 185, 129, 0) 72%);
+filter: blur(55px);
 pointer-events: none;
 z-index: 0;
 }
 
 .ambient-canvas::after {
-content: '';
+content: "";
 position: absolute;
-bottom: 40px;
-right: -90px;
-width: 360px;
-height: 360px;
+bottom: -10%;
+right: -18%;
+width: 80%;
+height: 52%;
 border-radius: 9999px;
-background: radial-gradient(circle, rgba(59, 130, 246, 0.30) 0%, rgba(139, 92, 246, 0.18) 50%, transparent 74%);
-filter: blur(48px);
+background: radial-gradient(circle, rgba(99, 102, 241, 0.22) 0%, rgba(139, 92, 246, 0) 72%);
+filter: blur(65px);
 pointer-events: none;
 z-index: 0;
 }
 
 .ambient-blotch-mid {
 position: absolute;
-top: 42%;
-left: 50%;
-transform: translate(-50%, -50%);
-width: 300px;
-height: 300px;
+top: 38%;
+left: 25%;
+width: 65%;
+height: 36%;
 border-radius: 9999px;
-background: radial-gradient(circle, rgba(16, 185, 129, 0.16) 0%, rgba(139, 92, 246, 0.14) 52%, transparent 74%);
-filter: blur(50px);
+background: radial-gradient(circle, rgba(14, 165, 233, 0.15) 0%, rgba(14, 165, 233, 0) 72%);
+filter: blur(60px);
 pointer-events: none;
 z-index: 0;
 }
 
-/* Liquid Glass Pill & Card Surfaces */
+/* Apple Liquid Glass Pill & Card */
 .liquid-glass-pill {
 background: var(--glass-bg);
-backdrop-filter: blur(22px) saturate(185%);
--webkit-backdrop-filter: blur(22px) saturate(185%);
+backdrop-filter: blur(22px) saturate(180%);
+-webkit-backdrop-filter: blur(22px) saturate(180%);
 border: 1px solid var(--glass-border);
 box-shadow: var(--glass-shadow);
 border-radius: 9999px;
 }
 
 .liquid-glass-card {
-background: var(--glass-bg-strong);
-backdrop-filter: blur(24px) saturate(190%);
--webkit-backdrop-filter: blur(24px) saturate(190%);
+background: var(--glass-bg);
+backdrop-filter: blur(24px) saturate(180%);
+-webkit-backdrop-filter: blur(24px) saturate(180%);
 border: 1px solid var(--glass-border);
 box-shadow: var(--glass-shadow);
 border-radius: 28px;
@@ -120,6 +115,17 @@ scrollbar-width: none;
 font-variant-numeric: tabular-nums;
 }
 
+/* Remove up/down number input spinner arrows */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+-webkit-appearance: none;
+margin: 0;
+}
+input[type='number'] {
+-moz-appearance: textfield;
+appearance: textfield;
+}
+
 .tx-fade-mask {
 background: linear-gradient(
 to bottom,
@@ -129,15 +135,15 @@ var(--bg-page) 85%
 }
 
 .press-scale {
-transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.15s ease, opacity 0.15s ease;
+transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
 }
 .press-scale:active {
-transform: scale(0.96);
+transform: scale(0.95);
 }
 
 @keyframes slideUp {
 from {
-transform: translateY(20px);
+transform: translateY(24px);
 opacity: 0;
 }
 to {
@@ -145,7 +151,6 @@ transform: translateY(0);
 opacity: 1;
 }
 }
-
 .animate-slide-up {
-animation: slideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+animation: slideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

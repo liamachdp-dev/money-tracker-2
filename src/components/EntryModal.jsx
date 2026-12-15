@@ -13,6 +13,7 @@ export default function EntryModal({
   onClose,
   collections = [],
   initialCollectionId,
+  isSchoolContext = false,
   onSubmitEntry,
   onToast,
 }) {
@@ -26,15 +27,33 @@ export default function EntryModal({
   const [isUtang, setIsUtang] = useState(false);
   const [utangPersons, setUtangPersons] = useState([{ name: '', amount: '' }]);
   const [note, setNote] = useState('');
+  const [coinChangeModalOpen, setCoinChangeModalOpen] = useState(false);
+  const [itemPriceStr, setItemPriceStr] = useState('');
+  const [coinChangeStr, setCoinChangeStr] = useState('');
+  const [coinsAmountStr, setCoinsAmountStr] = useState('');
+  const [selectedCoinPreset, setSelectedCoinPreset] = useState(null);
+  const coinsInputRef = React.useRef(null);
+
+  // Put 'School' collection first in EntryModal only
+  const orderedCollections = React.useMemo(() => {
+    const schoolCol = collections.find(
+      (c) => c.id === 'col_school' || c.name?.trim().toLowerCase() === 'school'
+    );
+    const others = collections.filter((c) => c.id !== schoolCol?.id);
+    return schoolCol ? [schoolCol, ...others] : others;
+  }, [collections]);
 
   useEffect(() => {
     if (!isOpen) return;
     const defaultFrom =
-      initialCollectionId && collections.some((c) => c.id === initialCollectionId)
+      initialCollectionId &&
+      orderedCollections.some((c) => c.id === initialCollectionId)
         ? initialCollectionId
-        : collections[0]?.id || '';
+        : orderedCollections[0]?.id || '';
     const defaultTo =
-      collections.find((c) => c.id !== defaultFrom)?.id || collections[0]?.id || '';
+      orderedCollections.find((c) => c.id !== defaultFrom)?.id ||
+      orderedCollections[0]?.id ||
+      '';
 
     setSelectedCollectionId(defaultFrom);
     setTargetCollectionId(defaultTo);
@@ -46,7 +65,12 @@ export default function EntryModal({
     setIsUtang(false);
     setUtangPersons([{ name: '', amount: '' }]);
     setNote('');
-  }, [isOpen, mode, initialCollectionId, collections]);
+    setCoinChangeModalOpen(false);
+    setItemPriceStr('');
+    setCoinChangeStr('');
+    setCoinsAmountStr('');
+    setSelectedCoinPreset(null);
+  }, [isOpen, mode, initialCollectionId, orderedCollections]);
 
   const numericAmount = parseFloat(amountStr) || 0;
   const hasValidAmount = numericAmount > 0;
@@ -59,6 +83,226 @@ export default function EntryModal({
   }, [hasValidAmount, isUtang]);
 
   if (!isOpen) return null;
+
+  const activeCollection = collections.find((c) => c.id === selectedCollectionId);
+  const isCoinsSelected =
+    activeCollection?.name?.trim().toLowerCase() === 'coins';
+
+  const COIN_SCHOOL_PRESETS = [12, 17, 13, 19, 40];
+
+  const handleCoinsDeductConfirm = () => {
+    const val = parseFloat(coinsAmountStr);
+    if (!val || val <= 0) {
+      onToast?.('Enter a valid coin deduction amount', 'rose');
+      return;
+    }
+    onSubmitEntry?.({
+      actionType: 'deduct',
+      amount: Number(val.toFixed(2)),
+      amountPaid: Number(val.toFixed(2)),
+      coinChange: 0,
+      billChangeTargetId: selectedCollectionId,
+      collectionId: selectedCollectionId,
+      category: 'School',
+      note: '',
+      isUtang: false,
+      utangPersons: [],
+      isSchoolContext: true,
+    });
+  };
+
+  const handleCoinsAddConfirm = () => {
+    const val = parseFloat(coinsAmountStr);
+    if (!val || val <= 0) {
+      onToast?.('Enter a valid amount to add to Coins', 'rose');
+      return;
+    }
+    onSubmitEntry?.({
+      actionType: 'add',
+      amount: Number(val.toFixed(2)),
+      collectionId: selectedCollectionId,
+      category: 'Coins',
+      note: '',
+      isSchoolContext,
+    });
+  };
+
+  if (isCoinsSelected && (mode === 'deduct' || mode === 'add')) {
+    return (
+      <div
+        onClick={onClose}
+        className="absolute inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center px-5 animate-slide-up"
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-sm liquid-glass-card p-6 space-y-5 border border-amber-400/35 shadow-2xl"
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <span className="w-10 h-10 rounded-full bg-amber-500/20 border-2 border-amber-400 flex items-center justify-center text-base">
+                🪙
+              </span>
+              <div>
+                <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+                  {mode === 'deduct' ? 'Deduct from Coins' : 'Add to Coins'}
+                </h3>
+                <p className="text-[11px] font-semibold text-[var(--text-muted)] tabular-nums">
+                  Balance: {formatMoney(activeCollection?.balance || 0)}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Coins Modal"
+              className="press-scale liquid-glass-pill w-8 h-8 flex items-center justify-center text-xs text-[var(--text-muted)]"
+            >
+              ✕
+            </button>
+          </div>
+
+          {mode === 'deduct' ? (
+            <>
+              {/* School Label + Preset Buttons */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                    🎓 School
+                  </span>
+                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    Select fare / amount
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {COIN_SCHOOL_PRESETS.map((preset) => {
+                    const isSelected = selectedCoinPreset === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setSelectedCoinPreset(preset);
+                          setCoinsAmountStr(String(preset));
+                        }}
+                        className={`press-scale py-3 rounded-2xl text-sm font-extrabold tabular-nums transition-all ${
+                          isSelected
+                            ? 'bg-white text-[#09090B] shadow-md ring-2 ring-amber-400'
+                            : 'liquid-glass-pill text-[var(--text-primary)]'
+                        }`}
+                      >
+                        ₱{preset}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCoinPreset('custom');
+                      setCoinsAmountStr('');
+                      setTimeout(() => coinsInputRef.current?.focus(), 20);
+                    }}
+                    className={`press-scale py-3 rounded-2xl text-xs font-extrabold transition-all ${
+                      selectedCoinPreset === 'custom'
+                        ? 'bg-amber-400 text-[#09090B] shadow-md'
+                        : 'liquid-glass-pill text-amber-400'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                </div>
+              </div>
+
+              {/* Bottom Amount Text Box */}
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+                  Deduction Amount
+                </label>
+                <div className="liquid-glass-pill px-4 py-3 flex items-center gap-2">
+                  <span className="text-lg font-extrabold text-[var(--text-muted)]">
+                    ₱
+                  </span>
+                  <input
+                    ref={coinsInputRef}
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    value={coinsAmountStr}
+                    onChange={(e) => {
+                      setCoinsAmountStr(e.target.value);
+                      if (selectedCoinPreset !== 'custom') {
+                        setSelectedCoinPreset('custom');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCoinsDeductConfirm();
+                      }
+                    }}
+                    placeholder="0.00"
+                    className="w-full bg-transparent text-xl font-extrabold tabular-nums text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCoinsDeductConfirm}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#F43F5E] hover:bg-rose-600 shadow-lg shadow-rose-500/25"
+              >
+                Confirm Deduction
+              </button>
+            </>
+          ) : (
+            <>
+              {/* Add to Coins Text Field */}
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+                  Amount to Add
+                </label>
+                <div className="liquid-glass-pill px-4 py-3 flex items-center gap-2">
+                  <span className="text-lg font-extrabold text-[var(--text-muted)]">
+                    ₱
+                  </span>
+                  <input
+                    ref={coinsInputRef}
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    autoFocus
+                    value={coinsAmountStr}
+                    onChange={(e) => setCoinsAmountStr(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCoinsAddConfirm();
+                      }
+                    }}
+                    placeholder="0.00"
+                    className="w-full bg-transparent text-xl font-extrabold tabular-nums text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCoinsAddConfirm}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#10B981] hover:bg-emerald-600 shadow-lg shadow-emerald-500/25"
+              >
+                + Add to Coins
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const pressKey = (digit) => {
     setAmountStr((prev) => {
@@ -129,6 +373,47 @@ export default function EntryModal({
   const intFormatted = Number(parts[0] || '0').toLocaleString('en-US');
   const displayAmount = parts.length > 1 ? `${intFormatted}.${parts[1]}` : intFormatted;
 
+  const finalizeDeduct = ({
+    itemPrice = numericAmount,
+    amountPaid = numericAmount,
+    coinChangeAmount = 0,
+  } = {}) => {
+    const cleanPrice = Number((Number(itemPrice) || numericAmount).toFixed(2));
+    const cleanPaid = Number((Number(amountPaid) || numericAmount).toFixed(2));
+    const finalReason =
+      deductCategory === 'Others'
+        ? customDeductReason.trim() || 'Others'
+        : deductCategory;
+
+    let validUtangs = [];
+    if (isUtang) {
+      validUtangs = utangPersons
+        .map((p) => ({
+          name: p.name.trim(),
+          amount: parseFloat(p.amount),
+        }))
+        .filter((p) => p.name && p.amount > 0);
+    }
+
+    setCoinChangeModalOpen(false);
+    setItemPriceStr('');
+    setCoinChangeStr('');
+
+    onSubmitEntry?.({
+      actionType: 'deduct',
+      amount: cleanPrice,
+      amountPaid: cleanPaid,
+      coinChange: Number((Number(coinChangeAmount) || 0).toFixed(2)),
+      billChangeTargetId: selectedCollectionId,
+      collectionId: selectedCollectionId,
+      category: finalReason,
+      note: note.trim(),
+      isUtang,
+      utangPersons: validUtangs,
+      isSchoolContext,
+    });
+  };
+
   const handleConfirm = () => {
     const rawAmount = parseFloat(amountStr);
     if (!rawAmount || rawAmount <= 0) {
@@ -153,6 +438,7 @@ export default function EntryModal({
         targetCollectionId,
         category: 'Transfer',
         note: note.trim(),
+        isSchoolContext,
       });
       return;
     }
@@ -169,48 +455,74 @@ export default function EntryModal({
         collectionId: selectedCollectionId,
         category: finalSource,
         note: note.trim(),
+        isSchoolContext,
       });
       return;
     }
 
-    // mode === 'deduct'
-    const finalReason =
-      deductCategory === 'Others'
-        ? customDeductReason.trim() || 'Others'
-        : deductCategory;
+    // Skip Payment & Change modal when deducting directly from the Coins collection
+    const selectedCol = collections.find((c) => c.id === selectedCollectionId);
+    const isCoinsCollection =
+      selectedCol?.name?.trim().toLowerCase() === 'coins';
 
-    let validUtangs = [];
-    if (isUtang) {
-      validUtangs = utangPersons
-        .map((p) => ({
-          name: p.name.trim(),
-          amount: parseFloat(p.amount),
-        }))
-        .filter((p) => p.name && p.amount > 0);
-
-      if (validUtangs.length === 0) {
-        onToast?.('Enter at least one person & amount for Utang', 'rose');
-        return;
-      }
-
-      const utangSum = validUtangs.reduce((sum, p) => sum + p.amount, 0);
-      if (utangSum > Number(rawAmount.toFixed(2)) + 0.001) {
-        onToast?.(
-          `Total Utang (${formatMoney(utangSum)}) cannot exceed ${formatMoney(rawAmount)}`,
-          'rose'
-        );
-        return;
-      }
+    if (isCoinsCollection) {
+      finalizeDeduct({
+        itemPrice: rawAmount,
+        amountPaid: rawAmount,
+        coinChangeAmount: 0,
+      });
+      return;
     }
 
-    onSubmitEntry?.({
-      actionType: 'deduct',
-      amount: Number(rawAmount.toFixed(2)),
-      collectionId: selectedCollectionId,
-      category: finalReason,
-      note: note.trim(),
-      isUtang,
-      utangPersons: validUtangs,
+    // Open Payment & Change modal for all other collections
+    setItemPriceStr('');
+    setCoinChangeStr('');
+    setCoinChangeModalOpen(true);
+  };
+
+  const selectedSourceCol = collections.find((c) => c.id === selectedCollectionId);
+  const sourceColName = selectedSourceCol?.name || 'Original Collection';
+
+  const parsedItemPrice =
+    itemPriceStr.trim() === ''
+      ? numericAmount
+      : Math.max(0, parseFloat(itemPriceStr) || 0);
+  const totalChangeAmount = Math.max(
+    0,
+    Number((numericAmount - parsedItemPrice).toFixed(2))
+  );
+  const parsedCoinChange = Math.max(0, parseFloat(coinChangeStr) || 0);
+  const remainingBillChange = Math.max(
+    0,
+    Number((totalChangeAmount - parsedCoinChange).toFixed(2))
+  );
+
+  const handleConfirmPaymentAndChange = () => {
+    if (parsedItemPrice <= 0) {
+      onToast?.('Item price must be greater than ₱0', 'rose');
+      return;
+    }
+
+    if (parsedItemPrice > numericAmount) {
+      onToast?.(
+        `Price cannot exceed amount paid (${formatMoney(numericAmount)})`,
+        'rose'
+      );
+      return;
+    }
+
+    if (parsedCoinChange > totalChangeAmount) {
+      onToast?.(
+        `Coins cannot exceed total change (${formatMoney(totalChangeAmount)})`,
+        'rose'
+      );
+      return;
+    }
+
+    finalizeDeduct({
+      itemPrice: parsedItemPrice,
+      amountPaid: numericAmount,
+      coinChangeAmount: parsedCoinChange,
     });
   };
 
@@ -224,7 +536,8 @@ export default function EntryModal({
   return (
     <div
       onClick={onClose}
-      className="absolute inset-0 z-30 bg-black/60 backdrop-blur-xs flex flex-col justify-end pt-10"
+      style={{ paddingTop: 'calc(max(env(safe-area-inset-top, 0px), 3.25rem) + 1rem)' }}
+      className="absolute inset-0 z-30 bg-black/60 backdrop-blur-xs flex flex-col justify-end"
     >
       <section
         onClick={(e) => e.stopPropagation()}
@@ -255,15 +568,22 @@ export default function EntryModal({
         </div>
 
         {/* Scrollable Panel Body */}
-        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-6 flex flex-col gap-3.5">
+        <div
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.5rem)' }}
+          className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 pt-4 flex flex-col gap-3.5"
+        >
           {/* Collection Picker */}
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2">
               {mode === 'transfer' ? 'From Collection' : 'Select Collection'}
             </label>
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {collections.map((col) => {
+              {orderedCollections.map((col) => {
                 const isSelected = col.id === selectedCollectionId;
+                const isSchool =
+                  col.id === 'col_school' ||
+                  col.name?.trim().toLowerCase() === 'school';
+
                 return (
                   <button
                     key={col.id}
@@ -271,13 +591,17 @@ export default function EntryModal({
                     onClick={() => {
                       setSelectedCollectionId(col.id);
                       if (mode === 'transfer' && col.id === targetCollectionId) {
-                        const next = collections.find((c) => c.id !== col.id);
+                        const next = orderedCollections.find(
+                          (c) => c.id !== col.id
+                        );
                         if (next) setTargetCollectionId(next.id);
                       }
                     }}
                     className={`press-scale shrink-0 flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-bold transition-all ${
                       isSelected
-                        ? 'bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] shadow-md'
+                        ? 'bg-white text-[#09090B] ring-2 ring-white shadow-lg'
+                        : isSchool
+                        ? 'bg-white/90 text-[#09090B] border border-white shadow-md'
                         : 'liquid-glass-pill text-[var(--text-primary)]'
                     }`}
                   >
@@ -302,7 +626,7 @@ export default function EntryModal({
                 To Collection
               </label>
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                {collections
+                {orderedCollections
                   .filter((c) => c.id !== selectedCollectionId)
                   .map((col) => {
                     const isSelected = col.id === targetCollectionId;
@@ -580,6 +904,164 @@ export default function EntryModal({
             )}
           </div>
         </div>
+
+        {/* Payment & Change Modal (Triggered on Confirm Deduct for non-Coins collections) */}
+        {coinChangeModalOpen && (
+          <div
+            onClick={() => setCoinChangeModalOpen(false)}
+            className="absolute inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center px-5 animate-slide-up"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm liquid-glass-card p-6 space-y-4 border border-amber-400/35 shadow-2xl max-h-[88dvh] overflow-y-auto no-scrollbar"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-base">
+                    🪙
+                  </span>
+                  <div>
+                    <h3 className="text-base font-extrabold text-[var(--text-primary)]">
+                      Payment &amp; Change
+                    </h3>
+                    <p className="text-[11px] font-medium text-[var(--text-muted)]">
+                      Amount paid: {formatMoney(numericAmount)} from {sourceColName}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setCoinChangeModalOpen(false)}
+                  aria-label="Close Payment and Change"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs text-[var(--text-muted)]"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* One-tap Exact Payment Shortcut */}
+              <button
+                type="button"
+                onClick={() =>
+                  finalizeDeduct({
+                    itemPrice: numericAmount,
+                    amountPaid: numericAmount,
+                    coinChangeAmount: 0,
+                  })
+                }
+                className="press-scale w-full py-3 rounded-full font-extrabold text-xs bg-[#0F172A] dark:bg-white text-white dark:text-[#09090B] shadow-md"
+              >
+                ✓ Paid Exact Amount ({formatMoney(numericAmount)})
+              </button>
+
+              <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                <span className="flex-1 h-px bg-white/10" />
+                <span>or enter item price</span>
+                <span className="flex-1 h-px bg-white/10" />
+              </div>
+
+              {/* Item Price Input */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Item Price
+                  </label>
+                  <span className="text-[11px] font-extrabold text-emerald-400 tabular-nums">
+                    Total Change: {formatMoney(totalChangeAmount)}
+                  </span>
+                </div>
+                <div className="liquid-glass-pill px-4 py-2.5 flex items-center gap-2">
+                  <span className="text-base font-extrabold text-[var(--text-muted)]">
+                    ₱
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    max={numericAmount}
+                    autoFocus
+                    value={itemPriceStr}
+                    onChange={(e) => setItemPriceStr(e.target.value)}
+                    placeholder={numericAmount.toFixed(2)}
+                    className="w-full bg-transparent text-lg font-extrabold tabular-nums text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Coin Change Input (Sent to Coins collection; remainder returns to source collection) */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Coins Received → Coins
+                  </label>
+                  <span className="text-[11px] font-extrabold text-amber-400 tabular-nums">
+                    + {formatMoney(parsedCoinChange)} to Coins
+                  </span>
+                </div>
+                <div className="liquid-glass-pill px-4 py-2.5 flex items-center gap-2">
+                  <span className="text-base font-extrabold text-[var(--text-muted)]">
+                    ₱
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    max={totalChangeAmount}
+                    value={coinChangeStr}
+                    onChange={(e) => setCoinChangeStr(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmPaymentAndChange();
+                      }
+                    }}
+                    placeholder="0.00"
+                    className="w-full bg-transparent text-lg font-extrabold tabular-nums text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Live Math Summary */}
+              <div className="p-3 rounded-2xl bg-black/20 border border-white/10 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-[var(--text-muted)]">
+                  <span>Paid from {sourceColName}</span>
+                  <span className="font-bold tabular-nums text-[#F43F5E]">
+                    −{formatMoney(numericAmount)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[var(--text-muted)]">
+                  <span>Change back to {sourceColName}</span>
+                  <span className="font-bold tabular-nums text-[#10B981]">
+                    +{formatMoney(remainingBillChange)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[var(--text-muted)]">
+                  <span>Coins added to Coins</span>
+                  <span className="font-bold tabular-nums text-amber-400">
+                    +{formatMoney(parsedCoinChange)}
+                  </span>
+                </div>
+                <div className="pt-1.5 border-t border-white/10 flex items-center justify-between font-extrabold text-[var(--text-primary)]">
+                  <span>Net {sourceColName} Change</span>
+                  <span className="tabular-nums">
+                    −{formatMoney(Number((numericAmount - remainingBillChange).toFixed(2)))}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleConfirmPaymentAndChange}
+                className="press-scale w-full py-3.5 rounded-full font-extrabold text-sm text-white bg-[#10B981] hover:bg-emerald-600 shadow-lg shadow-emerald-500/20"
+              >
+                Confirm Deduction
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
