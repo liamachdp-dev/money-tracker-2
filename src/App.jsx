@@ -114,6 +114,23 @@ export default function App() {
     setTimeout(() => setToast(null), 2600);
   };
 
+  // Open Add / Deduct / Transfer modal automatically from iPhone Widget deep links
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get('action');
+    if (action === 'add' || action === 'deduct' || action === 'transfer') {
+      setActiveTab('home');
+      setEntryModal({
+        isOpen: true,
+        mode: action,
+        collectionId:
+          collections.find((c) => c.id !== 'col_school')?.id || 'col_cash',
+      });
+      // Clean the URL so refreshing doesn't re-open the modal
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
   // Theme sync
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -412,7 +429,6 @@ export default function App() {
       amount,
       amountPaid,
       coinChange = 0,
-      billChangeTargetId,
       collectionId,
       targetCollectionId,
       category,
